@@ -212,7 +212,7 @@
           </button>
         </div>
 
-        <!-- 分镜素材：可拖动排序 / 跨分镜移动 / 删除 -->
+        <!-- 分镜素材：可拖动排序 / 跨分镜移动 / 删除；收起参数面板时仍然保留 -->
         <div
           class="pp-shot-media"
           :class="{ 'is-drop': dropKind === 'media' && String(dropShotId).startsWith(shot.id) }"
@@ -306,9 +306,31 @@
           >
             全量传播
           </button>
+          <!-- 收起任务参数面板：只隐藏参数 / LoRA / 边界框，素材与提示词仍然显示 -->
+          <button
+            class="pp-collapse"
+            :class="{ 'is-on': isShotCollapsed(shot) }"
+            type="button"
+            :title="isShotCollapsed(shot) ? '展开参数面板' : '收起参数面板（保留素材与提示词）'"
+            @mousedown.stop
+            @pointerdown.stop
+            @click.stop="toggleShotCollapsed(shot)"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+              <path
+                :d="isShotCollapsed(shot) ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6'"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
         </div>
 
-        <!-- 参数控件和普通节点的参数面板保持一致：标签在上，控件在下 -->
+        <!-- 参数控件和普通节点的参数面板保持一致：标签在上，控件在下；收起时只隐藏这一段 -->
+        <template v-if="!isShotCollapsed(shot)">
         <div v-if="shotFields(shot).length" class="pp-fields nodrag">
           <div v-for="field in shotFields(shot)" :key="field.id" class="pp-field">
             <span class="pp-field-label" :title="`#${field.nodeId} ${field.key}`">
@@ -454,6 +476,7 @@
             @update="setShotValue(shot, field, { __value__: $event })"
           />
         </div>
+        </template>
       </div>
     </section>
 
@@ -696,6 +719,20 @@ watch(
 // 所有修改都替换数组 / 对象，快照撤销才能拿到稳定的旧值
 function replaceShots(list) {
   props.data.shots = list;
+}
+
+// 任务参数面板的收起状态：写在分镜数据里，随画布一起保存，刷新后保持
+function isShotCollapsed(shot) {
+  return !!shot.collapsed;
+}
+
+// 收起 / 展开只改显示，不动其他字段：直接替换数组，避免走 updateShot 的自动解锁
+function toggleShotCollapsed(shot) {
+  replaceShots(
+    shots.value.map((item) =>
+      item.id === shot.id ? { ...item, collapsed: !item.collapsed } : item
+    )
+  );
 }
 
 function updateShot(shotId, patch) {
@@ -2098,6 +2135,27 @@ html[data-theme="light"] .pp-node {
 }
 
 .pp-propagate:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent-ink);
+}
+
+.pp-collapse {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-input-bg);
+  color: var(--c-muted);
+  cursor: pointer;
+}
+
+.pp-collapse:hover,
+.pp-collapse.is-on {
   border-color: var(--c-accent);
   color: var(--c-accent-ink);
 }

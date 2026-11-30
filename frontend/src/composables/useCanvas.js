@@ -211,7 +211,7 @@ export function useCanvas({
   const mediaFingerprint = (list) =>
     (list || []).map((item) => `${item.id}/${item.ref?.filename || ""}`).join(",");
 
-  // 预处理节点：暂存池 + 分镜（素材 / 提示词 / 工作流 / 参数 / 等待开关 / 下游节点 id）
+  // 预处理节点：暂存池 + 分镜（素材 / 提示词 / 工作流 / 参数 / 等待开关 / 面板收起状态 / 下游节点 id）
   const preprocessFingerprint = (data) => {
     if (!data?.shots && !data?.pool) return "";
     return JSON.stringify([
@@ -223,6 +223,7 @@ export function useCanvas({
         toRaw(shot.params),
         toRaw(shot.randomFields),
         shot.wait,
+        !!shot.collapsed,
         shot.nodeId,
         mediaFingerprint(shot.media),
       ]),

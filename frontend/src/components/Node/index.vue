@@ -705,6 +705,7 @@ import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { resolutionSize } from "../../utils/bbox.js";
 import { useLibrary } from "../../composables/useLibrary.js";
+import { loadWorkflowFields } from "../../composables/useWorkflowFields.js";
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -1498,21 +1499,9 @@ async function pickWorkflow(name) {
 // 当前工作流暴露给画布的字段（定义在工作流配置里）
 const fields = ref([]);
 
-// 取某个工作流的字段定义，不改动当前节点状态
+// 取某个工作流的字段定义，不改动当前节点状态（走共用缓存）
 async function fetchFields(name) {
-  if (!name) return [];
-  try {
-    const response = await fetch(
-      `/infinite_canvas/api/workflows/${encodeURIComponent(name)}/fields`
-    );
-    const data = await response.json();
-    return (data.fields || []).map((field) => ({
-      ...field,
-      id: `${field.nodeId}.${field.key}`,
-    }));
-  } catch {
-    return [];
-  }
+  return loadWorkflowFields(name);
 }
 
 async function loadFields() {

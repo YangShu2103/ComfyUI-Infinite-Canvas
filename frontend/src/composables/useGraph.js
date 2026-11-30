@@ -1,6 +1,7 @@
 import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { createTimeline } from "../utils/timeline";
+import { cachedWorkflowFields, loadWorkflowFields } from "./useWorkflowFields.js";
 
 // 默认节点按 16:9 出图：宽度 454、高度 226，使素材卡片区域（内容区 × 84%）正好 16:9，
 // 这样跑出 16:9 的图时节点尺寸不会再跳动
@@ -278,6 +279,8 @@ export function useGraph() {
       wait: false,
       // 已完成的任务自动上锁，下次运行默认跳过；改动提示词 / 参数 / 素材会自动解锁
       locked: false,
+      // 参数面板是否收起：只影响显示，随画布保存，刷新后保持
+      collapsed: false,
       nodeId: "",
     };
   }
@@ -1476,6 +1479,35 @@ export function useGraph() {
     };
   }
 
+  // 拉线派生的下游节点只继承参数设置，不继承提示词：
+  // 提示词就是工作流里第一个文本字段，复制后把它从参数里摘掉
+  function inheritParamsOnly(params, workflow, apply) {
+    const copy = JSON.parse(JSON.stringify(params || {}));
+    const strip = (fields) => {
+      const field = (fields || []).find(
+        (item) => item.type === "textarea" || item.type === "text"
+      );
+      if (!field) return false;
+      const bucket = copy[field.nodeId];
+      if (!bucket || !(field.key in bucket)) return false;
+      delete bucket[field.key];
+      if (!Object.keys(bucket).length) delete copy[field.nodeId];
+      return true;
+    };
+    const cached = cachedWorkflowFields(workflow);
+    if (cached) {
+      strip(cached);
+      return copy;
+    }
+    // 字段定义还没加载过（节点没展开过）：补一次，拿到后再摘
+    if (workflow) {
+      loadWorkflowFields(workflow).then((fields) => {
+        if (strip(fields)) apply?.();
+      });
+    }
+    return copy;
+  }
+
   function onConnectStart(payload) {
     connectStart = payload
       ? {
@@ -1526,13 +1558,16 @@ export function useGraph() {
       flow.screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
     );
 
-    // 手动拉线新建的下游节点沿用上游选择的工作流和已填参数
+    // 手动拉线新建的下游节点沿用上游选择的工作流和已填参数（提示词除外）
     // 新节点是增量加进 Vue Flow store 的，nodes.value 要等这一轮刷新后才有，这里直接查 store
     const upstream = flow.findNode(start.nodeId);
     const created = flow.findNode(id);
     if (created && upstream?.data.workflow) {
       created.data.workflow = upstream.data.workflow;
-      created.data.params = JSON.parse(JSON.stringify(upstream.data.params || {}));
+      created.data.params = inheritParamsOnly(upstream.data.params, upstream.data.workflow, () => {
+        const node = flow.findNode(id);
+        if (node) node.data.params = { ...node.data.params };
+      });
       created.data.randomFields = JSON.parse(
         JSON.stringify(upstream.data.randomFields || {})
       );
