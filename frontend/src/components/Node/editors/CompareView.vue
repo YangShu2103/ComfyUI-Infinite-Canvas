@@ -8,14 +8,30 @@
     @wheel.prevent="onWheel"
   >
     <div class="cmp-layer">
-      <img :src="before.url" :alt="before.name" draggable="false" :style="zoomStyle" />
+      <img
+        :src="before.url"
+        :alt="before.name"
+        draggable="false"
+        :style="[beforeImgStyle, zoomStyle]"
+        @load="onBeforeLoad"
+      />
     </div>
     <div class="cmp-layer" :style="afterStyle">
-      <img :src="after.url" :alt="after.name" draggable="false" :style="zoomStyle" />
+      <img
+        :src="after.url"
+        :alt="after.name"
+        draggable="false"
+        :style="[afterImgStyle, zoomStyle]"
+        @load="onAfterLoad"
+      />
     </div>
-    <span class="cmp-tag is-left">上游</span>
-    <span class="cmp-tag is-right">当前</span>
-    <div v-if="mode === 'split'" class="cmp-line" :style="{ left: `${pos}%` }">
+    <span class="cmp-tag is-left" :style="tagStyle('left')">
+      上游<em v-if="beforeSize" class="cmp-res">{{ sizeText(beforeSize) }}</em>
+    </span>
+    <span class="cmp-tag is-right" :style="tagStyle('right')">
+      当前<em v-if="afterSize" class="cmp-res">{{ sizeText(afterSize) }}</em>
+    </span>
+    <div v-if="mode === 'split'" class="cmp-line" :style="{ left: splitX }">
       <span class="cmp-handle">
         <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
           <path
@@ -30,7 +46,7 @@
       </span>
     </div>
 
-    <!-- 对比模式切换：分割 / 叠加 -->
+    <!-- 对比模式切换：分割 / 叠加；比例不一致时再给出填充 / 适配 -->
     <div class="cmp-modes" @pointerdown.stop @click.stop>
       <button
         class="cmp-mode"
@@ -48,6 +64,27 @@
       >
         叠加
       </button>
+      <template v-if="showFitToggle">
+        <span class="cmp-sep" aria-hidden="true"></span>
+        <button
+          class="cmp-mode"
+          :class="{ 'is-active': effectiveFit === 'fill' }"
+          type="button"
+          title="上游放大后居中裁切，与当前图严格重合"
+          @click="fitMode = 'fill'"
+        >
+          填充
+        </button>
+        <button
+          class="cmp-mode"
+          :class="{ 'is-active': effectiveFit === 'contain' }"
+          type="button"
+          title="上游完整显示，居中留边，不裁切"
+          @click="fitMode = 'contain'"
+        >
+          适配
+        </button>
+      </template>
     </div>
     <div v-if="mode === 'overlay'" class="cmp-opacity" @pointerdown.stop @click.stop @wheel.stop>
       <span>当前图</span>
@@ -136,6 +173,118 @@ const mode = ref("split");
 const opacity = ref(60);
 let dragging = false;
 
+// 两张图的原生分辨率：既用于标签展示，也用于确定共用的「内容框」比例
+const beforeSize = ref(null);
+const afterSize = ref(null);
+// 预览区实际尺寸，窗口 / 全屏变化时同步更新
+const stageSize = ref({ w: 0, h: 0 });
+let stageObserver = null;
+
+function onBeforeLoad(event) {
+  const img = event.target;
+  if (img && img.naturalWidth && img.naturalHeight) {
+    beforeSize.value = { w: img.naturalWidth, h: img.naturalHeight };
+  }
+}
+
+function onAfterLoad(event) {
+  const img = event.target;
+  if (img && img.naturalWidth && img.naturalHeight) {
+    afterSize.value = { w: img.naturalWidth, h: img.naturalHeight };
+  }
+}
+
+function sizeText(size) {
+  return size ? `${size.w}×${size.h}` : "";
+}
+
+// 宽高比差异，0 表示完全一致
+const ratioDiff = computed(() => {
+  const a = afterSize.value;
+  const b = beforeSize.value;
+  if (!a || !b || !a.h || !b.h) return 0;
+  const ra = a.w / a.h;
+  const rb = b.w / b.h;
+  return Math.abs(ra - rb) / Math.max(ra, rb);
+});
+
+// 对齐方式：auto = 比例接近时填充（严格重合），差异大时适配（不裁内容）
+const fitMode = ref("auto");
+const effectiveFit = computed(() => {
+  if (fitMode.value !== "auto") return fitMode.value;
+  return ratioDiff.value <= 0.02 ? "fill" : "contain";
+});
+// 比例一致时两种方式没有区别，不显示切换按钮
+const showFitToggle = computed(
+  () => !!beforeSize.value && !!afterSize.value && ratioDiff.value > 0.005
+);
+
+// 共用内容框：以当前图的宽高比 contain 进预览区。
+// 两张图都按这个尺寸渲染，中心严格重合，分割线与缩放才落在同一坐标系里
+const frame = computed(() => {
+  const stage = stageSize.value;
+  if (!stage.w || !stage.h) return null;
+  const a = afterSize.value;
+  // 当前图还没测到尺寸（刚换素材 / 加载失败）时先不锁定，退回普通的等比适配
+  if (!a || !a.w || !a.h) return null;
+  const ratio = a.w / a.h;
+  let w = stage.w;
+  let h = stage.w / ratio;
+  if (h > stage.h) {
+    h = stage.h;
+    w = stage.h * ratio;
+  }
+  return { w: Math.max(1, w), h: Math.max(1, h) };
+});
+
+const beforeImgStyle = computed(() => {
+  const f = frame.value;
+  if (!f) return {};
+  return {
+    width: `${f.w}px`,
+    height: `${f.h}px`,
+    // 填充 = cover（放大后居中裁切），适配 = contain（完整显示、留边）
+    objectFit: effectiveFit.value === "fill" ? "cover" : "contain",
+  };
+});
+
+// 内容框比例取自当前图本身，fill 与 contain 等价，用 fill 避免 1px 黑边
+const afterImgStyle = computed(() => {
+  const f = frame.value;
+  if (!f) return {};
+  return { width: `${f.w}px`, height: `${f.h}px`, objectFit: "fill" };
+});
+
+const frameLeft = computed(() => {
+  const f = frame.value;
+  const stage = stageSize.value;
+  if (!f || !stage.w) return 0;
+  return Math.max(0, (stage.w - f.w) / 2);
+});
+
+// 分割位置按内容框宽度换算，0~100% 始终落在图片范围内
+const splitX = computed(() => {
+  const f = frame.value;
+  if (!f) return `${pos.value}%`;
+  return `${frameLeft.value + (pos.value / 100) * f.w}px`;
+});
+
+// 标签贴到内容框的角上，不跟着预览区跑到黑边里
+function tagStyle(side) {
+  const f = frame.value;
+  const stage = stageSize.value;
+  if (!f || !stage.w) return {};
+  const left = (stage.w - f.w) / 2;
+  const right = stage.w - left - f.w;
+  return side === "left" ? { left: `${left + 8}px` } : { right: `${right + 8}px` };
+}
+
+function syncStageSize() {
+  if (!stageEl.value) return;
+  const rect = stageEl.value.getBoundingClientRect();
+  if (rect.width && rect.height) stageSize.value = { w: rect.width, h: rect.height };
+}
+
 // 缩放 / 平移：两张图用同一套变换，分割线仍在预览区坐标系里
 const zoom = ref(1);
 const pan = ref({ x: 0, y: 0 });
@@ -148,15 +297,18 @@ const zoomStyle = computed(() => ({
 const afterStyle = computed(() =>
   mode.value === "overlay"
     ? { opacity: `${opacity.value}%` }
-    : { clipPath: `inset(0 0 0 ${pos.value}%)` }
+    : { clipPath: `inset(0 0 0 ${splitX.value})` }
 );
 
-// 切换对比的素材时回到 100%
+// 切换对比的素材时回到 100%，并重新测量尺寸、回到自动对齐
 watch(
   () => [props.before?.url, props.after?.url],
   () => {
     zoom.value = 1;
     pan.value = { x: 0, y: 0 };
+    beforeSize.value = null;
+    afterSize.value = null;
+    fitMode.value = "auto";
   }
 );
 
@@ -214,8 +366,11 @@ function startDrag(event) {
 function updatePos(event) {
   if (!dragging || !stageEl.value) return;
   const rect = stageEl.value.getBoundingClientRect();
-  if (!rect.width) return;
-  const next = ((event.clientX - rect.left) / rect.width) * 100;
+  const f = frame.value;
+  if (!f || !f.w) return;
+  // 按内容框换算，拖动范围严格对应图片宽度（框外自动贴边）
+  const left = (rect.width - f.w) / 2;
+  const next = ((event.clientX - rect.left - left) / f.w) * 100;
   pos.value = Math.min(100, Math.max(0, next));
 }
 
@@ -233,10 +388,22 @@ function reset() {
 
 defineExpose({ reset });
 
+onMounted(() => {
+  syncStageSize();
+  if (stageEl.value && typeof ResizeObserver !== "undefined") {
+    stageObserver = new ResizeObserver(syncStageSize);
+    stageObserver.observe(stageEl.value);
+  }
+});
+
 onBeforeUnmount(() => {
   endDrag();
   endPan();
   pauseAll();
+  if (stageObserver) {
+    stageObserver.disconnect();
+    stageObserver = null;
+  }
 });
 
 // ---------------- 视频：左右同步播放 ----------------
@@ -387,6 +554,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 .cmp-tag {
   position: absolute;
   top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 2px 8px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.55);
@@ -394,6 +564,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   font-size: 11px;
   line-height: 1.4;
   pointer-events: none;
+}
+
+/* 标签里的原生分辨率：等宽数字，弱化处理，不抢主体 */
+.cmp-res {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
 }
 
 .cmp-tag.is-left {
@@ -525,6 +702,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 .cmp-mode.is-active {
   background: var(--c-accent-weak);
   color: var(--c-accent);
+}
+
+/* 分割 / 叠加 与 填充 / 适配 之间的分隔线 */
+.cmp-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 4px;
+  background: var(--c-line);
 }
 
 .cmp-opacity {

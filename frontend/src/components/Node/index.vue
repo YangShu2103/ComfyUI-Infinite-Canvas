@@ -436,11 +436,12 @@
           </div>
         </div>
 
-        <!-- 提示词框常驻：未选工作流时只做占位提示 -->
+        <!-- 提示词框常驻：输入区与底部操作条同一个容器，运行按钮不再跟着面板高度下沉 -->
         <div class="panel-prompt">
           <textarea
             ref="promptEl"
             class="panel-text"
+            :style="{ height: `${promptHeight}px` }"
             :value="promptField ? valueOf(promptField) : promptDraft"
             :placeholder="data.workflow ? '请输入提示词内容' : '请选择左侧的工作流'"
             :readonly="!data.workflow"
@@ -448,6 +449,43 @@
             @input="onPromptInput"
             @keydown.stop
           />
+
+          <!-- 底栏浮在输入区上方，向上渐隐；文字可以一直写到容器底部 -->
+          <div class="panel-footer">
+            <div class="panel-actions">
+              <span v-if="runError" class="panel-error" :title="runError">{{ runError }}</span>
+              <button
+                v-if="ownMedia.length && !isBusy && !isWaiting && !isUploading"
+                class="panel-rerun"
+                type="button"
+                title="先清空本节点素材，再原地重新生成"
+                @click.stop="rerun"
+              >
+                重新运行
+              </button>
+              <button
+                class="panel-run"
+                :class="{ 'is-stop': isBusy || isWaiting }"
+                type="button"
+                :disabled="isUploading"
+                @click.stop="onRunClick"
+              >
+                {{
+                  isUploading ? "上传中" : isBusy || isWaiting ? "中断" : "运行"
+                }}
+              </button>
+            </div>
+
+            <!-- 容器底边的分隔条：居中一小段抓手，拖动改提示词框高度 -->
+            <div
+              class="panel-split"
+              :class="{ 'is-dragging': promptResizing }"
+              title="拖动调整提示词框高度"
+              @pointerdown.prevent="startPromptResize"
+            >
+              <span class="panel-split-grip" />
+            </div>
+          </div>
         </div>
 
         <!-- 其余字段：自动换行的小控件，顺序为 开关 → 下拉框 → 其他 → 随机数 -->
@@ -611,32 +649,6 @@
         >
           该工作流没有其他可调参数
         </div>
-
-        <div class="panel-row">
-          <div class="panel-actions">
-            <button
-              v-if="ownMedia.length && !isBusy && !isWaiting && !isUploading"
-              class="panel-rerun"
-              type="button"
-              title="先清空本节点素材，再原地重新生成"
-              @click.stop="rerun"
-            >
-              重新运行
-            </button>
-            <button
-              class="panel-run"
-              :class="{ 'is-stop': isBusy || isWaiting }"
-              type="button"
-              :disabled="isUploading"
-              @click.stop="onRunClick"
-            >
-              {{
-                isUploading ? "上传中" : isBusy || isWaiting ? "中断" : "运行"
-              }}
-            </button>
-          </div>
-        </div>
-        <div v-if="runError" class="panel-error">{{ runError }}</div>
       </div>
     </Transition>
     <Handle
@@ -1580,6 +1592,40 @@ const promptField = computed(
 );
 const promptDraft = ref("");
 const promptEl = ref(null);
+
+// 提示词输入框高度：默认 3 行文字（含底部 44px 的浮动底栏），拖动底边横条调整
+const PROMPT_MIN_H = 106;
+const PROMPT_MAX_H = 640;
+const promptHeight = ref(PROMPT_MIN_H);
+const promptResizing = ref(false);
+let promptResize = null;
+
+function startPromptResize(event) {
+  if (promptResizing.value) return;
+  promptResizing.value = true;
+  promptResize = { y: event.clientY, h: promptHeight.value };
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  window.addEventListener("pointermove", onPromptResize);
+  window.addEventListener("pointerup", endPromptResize);
+}
+
+function onPromptResize(event) {
+  if (!promptResize) return;
+  const next = promptResize.h + (event.clientY - promptResize.y);
+  promptHeight.value = Math.min(PROMPT_MAX_H, Math.max(PROMPT_MIN_H, next));
+}
+
+function endPromptResize() {
+  promptResize = null;
+  promptResizing.value = false;
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+  window.removeEventListener("pointermove", onPromptResize);
+  window.removeEventListener("pointerup", endPromptResize);
+}
+
+onBeforeUnmount(endPromptResize);
 
 // 提示词框的插入目标：面板展开的节点都能接收，多选时一次写给所有节点
 const { open: openLibrary, registerTarget, unregisterTarget, registerReplace, unregisterReplace } =
@@ -2984,15 +3030,101 @@ async function run() {
   word-break: break-all;
 }
 
-/* 提示词框常驻，固定在参数区最上方 */
+/* 提示词框常驻，固定在参数区最上方；输入区与底部操作条合成一个容器。
+   四边内边距共用 --prompt-pad，文字和按钮对齐同一套留白 */
 .panel-prompt {
+  --prompt-pad: 8px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
   margin-bottom: 8px;
+  overflow: hidden;
+  border: 1px solid var(--c-line);
+  border-radius: 12px;
+  background: var(--c-input-bg);
+  transition: border-color 0.16s ease;
 }
 
-/* 主提示词框允许纵向拖动调整高度，最小保持默认的 120px */
+.panel-prompt:focus-within {
+  border-color: color-mix(in srgb, var(--accent-yellow) 52%, var(--c-line));
+}
+
+/* 主提示词框：去掉自身边框融进容器，高度由底边的分隔条拖动。
+   高度里含了底栏那 44px，3 行文字正好停在渐变开始的位置 */
 .panel-prompt .panel-text {
-  min-height: 120px;
-  resize: vertical;
+  min-height: 106px;
+  padding: var(--prompt-pad);
+  border: 0;
+  background: transparent;
+  resize: none;
+}
+
+/* 底栏：绝对定位浮在输入区上方，从下往上渐隐，避免出现一条生硬的横带。
+   内边距和输入框同一个变量，运行按钮自然贴在右下角 */
+.panel-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--prompt-pad);
+  background: linear-gradient(
+    to top,
+    var(--c-input-bg) 0%,
+    var(--c-input-bg) 54%,
+    transparent 100%
+  );
+  /* 渐变区不挡文字的选择与滚动，只有按钮和分隔条接收事件 */
+  pointer-events: none;
+}
+
+.panel-footer > * {
+  pointer-events: auto;
+}
+
+.panel-prompt .panel-actions {
+  justify-content: flex-end;
+  margin-left: 0;
+  padding: 0;
+}
+
+.panel-prompt .panel-error {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
+/* 底边的分隔条：只占抓手那一小块，热区不铺满整行，也不参与布局高度 */
+.panel-split {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 10px;
+  transform: translateX(-50%);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.panel-split-grip {
+  width: 34px;
+  height: 3px;
+  border-radius: 2px;
+  /* 输入框底色偏深，比 --c-line 提亮一档，保证不悬停时也看得见 */
+  background: var(--c-muted-2);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+
+.panel-split:hover .panel-split-grip,
+.panel-split.is-dragging .panel-split-grip {
+  width: 52px;
+  background: var(--c-accent);
 }
 
 /* 上游文本节点的展示块，排在自身提示词框上方；和提示词框同底色，但不可编辑 */
@@ -3453,12 +3585,6 @@ async function run() {
   font-size: 14px;
   color: var(--c-muted);
   background: var(--c-surface-3);
-}
-
-.panel-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .panel-select,

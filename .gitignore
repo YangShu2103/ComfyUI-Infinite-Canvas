@@ -17,3 +17,6 @@ canvas_settings.json
 prompts.json
 
 .DS_Store
+
+# 工作区工具数据（WorkBuddy 记忆等）
+.workbuddy-ai/
