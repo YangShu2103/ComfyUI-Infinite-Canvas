@@ -13,47 +13,50 @@
 
     <div class="bbox-body">
       <div class="bbox-main">
-        <div
-          ref="stageEl"
-          class="bbox-stage"
-          :style="{ aspectRatio: `${width} / ${height}` }"
-          @pointerdown="onStagePointerDown"
-        >
-          <img
-            v-if="backgroundUrl"
-            class="bbox-bg"
-            :src="backgroundUrl"
-            alt=""
-            draggable="false"
-            @dragstart.prevent
-          />
-          <span class="bbox-grid" />
-          <span v-if="!boxes.length && !draft" class="bbox-empty">拖动创建边界框</span>
-
+        <div ref="viewportEl" class="bbox-viewport" :style="viewportStyle">
           <div
-            v-for="(box, i) in boxes"
-            :key="i"
-            class="bbox-item"
-            :class="{ 'is-selected': i === selected }"
-            :style="boxStyle(box)"
-            @pointerdown.stop="startMove($event, i)"
+            ref="stageEl"
+            class="bbox-stage"
+            :style="[stageStyle, { '--bbox-handle': `${handleSize}px` }]"
+            @pointerdown="onStagePointerDown"
           >
-            <span class="bbox-tag">{{ String(i + 1).padStart(2, "0") }}</span>
-            <span v-if="boxLabel(box)" class="bbox-label">{{ boxLabel(box) }}</span>
-            <span
-              v-for="handle in HANDLES"
-              :key="handle"
-              class="bbox-handle"
-              :class="`is-${handle}`"
-              @pointerdown.stop="startResize($event, i, handle)"
+            <img
+              v-if="backgroundUrl"
+              class="bbox-bg"
+              :src="backgroundUrl"
+              alt=""
+              draggable="false"
+              @dragstart.prevent
+            />
+            <span class="bbox-grid" />
+            <span v-if="!boxes.length && !draft" class="bbox-empty">拖动创建边界框</span>
+
+            <div
+              v-for="(box, i) in boxes"
+              :key="i"
+              class="bbox-item"
+              :class="{ 'is-selected': i === selected }"
+              :style="boxStyle(box)"
+              @pointerdown.stop="startMove($event, i)"
+              @dblclick.stop="focusSideInput(i)"
+            >
+              <span class="bbox-tag">{{ String(i + 1).padStart(2, "0") }}</span>
+              <span v-if="boxLabel(box)" class="bbox-label">{{ boxLabel(box) }}</span>
+              <span
+                v-for="handle in HANDLES"
+                :key="handle"
+                class="bbox-handle"
+                :class="`is-${handle}`"
+                @pointerdown.stop="startResize($event, i, handle)"
+              />
+            </div>
+
+            <div
+              v-if="draft"
+              class="bbox-item is-draft"
+              :style="boxStyle(draft)"
             />
           </div>
-
-          <div
-            v-if="draft"
-            class="bbox-item is-draft"
-            :style="boxStyle(draft)"
-          />
         </div>
       </div>
 
@@ -86,6 +89,7 @@
           </div>
           <textarea
             v-if="current.metadata.type === 'text'"
+            ref="textInputEl"
             class="panel-input bbox-textarea"
             rows="2"
             :value="current.metadata.text"
@@ -95,6 +99,7 @@
             @keydown.stop
           />
           <textarea
+            ref="descInputEl"
             class="panel-input bbox-textarea"
             rows="4"
             :value="current.metadata.desc"
@@ -114,7 +119,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 const props = defineProps({
   value: { type: Object, default: () => ({ __value__: [] }) },
@@ -131,11 +136,67 @@ const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
 const rootEl = ref(null);
 const stageEl = ref(null);
+const textInputEl = ref(null);
+const descInputEl = ref(null);
 const selected = ref(-1);
 const draft = ref(null);
 const boxes = ref([]);
 let drag = null;
 let clipboard = null;
+
+// ------------------------------------------------------------ 画框视口
+// 视口高度固定，画框按真实比例等比缩进去居中：横竖屏的面板高度一致，
+// 多出来的空间由底板色填充。存储坐标始终是输出分辨率下的绝对像素。
+const MAX_STAGE_HEIGHT = 340;
+
+const viewportEl = ref(null);
+const fit = ref({ width: 0, height: 0, scale: 1 });
+let viewportObserver = null;
+let lastAvailWidth = -1;
+
+const viewportStyle = { height: `${MAX_STAGE_HEIGHT}px` };
+
+const stageStyle = computed(() => {
+  const { width, height } = fit.value;
+  if (!width || !height) {
+    // 首帧还没量到宽度，先用 100% 撑开，量完立刻替换成像素尺寸
+    return { width: "100%", aspectRatio: `${props.width} / ${props.height}` };
+  }
+  return { width: `${width}px`, height: `${height}px` };
+});
+
+// 画框缩得越小，手柄跟着收一点，避免 8 个手柄盖满整块选区
+const handleSize = computed(() => {
+  const scale = fit.value.scale;
+  if (!scale) return 8;
+  return Math.max(4, Math.min(8, Math.round((8 * scale) / 0.25 * 2) / 2));
+});
+
+function measureFit(force = false) {
+  const el = viewportEl.value;
+  if (!el) return;
+  // clientWidth/clientHeight 含 padding，减掉才是画框真正可用的空间
+  const style = getComputedStyle(el);
+  const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  const availWidth = el.clientWidth - padX;
+  const availHeight = el.clientHeight - padY;
+  if (availWidth <= 0 || availHeight <= 0) return;
+  if (!force && Math.abs(availWidth - lastAvailWidth) < 0.5) return;
+  lastAvailWidth = availWidth;
+  const width = Math.max(1, Number(props.width) || 1);
+  const height = Math.max(1, Number(props.height) || 1);
+  // 等比缩放到「可用宽 × 可用高」这个框里，取更紧的一边
+  const scale = Math.min(availWidth / width, availHeight / height);
+  fit.value = { width: width * scale, height: height * scale, scale };
+}
+
+onMounted(() => {
+  measureFit(true);
+  if (typeof ResizeObserver === "undefined" || !viewportEl.value) return;
+  viewportObserver = new ResizeObserver(() => measureFit());
+  viewportObserver.observe(viewportEl.value);
+});
 
 function normalize(box) {
   const meta = box && typeof box.metadata === "object" && box.metadata ? box.metadata : {};
@@ -182,6 +243,8 @@ let lastSize = { width: props.width, height: props.height };
 watch(
   () => [props.width, props.height],
   ([width, height]) => {
+    // 比例变了，视口里的画框尺寸要重算（这里只改显示，不动坐标）
+    measureFit(true);
     const previous = lastSize;
     lastSize = { width, height };
     if (!previous.width || !previous.height || drag) return;
@@ -357,6 +420,19 @@ function onPointerUp() {
   commit();
 }
 
+// 双击画框：选中它，并把光标送到右侧对应的输入框（text → 文本，obj → 描述）
+async function focusSideInput(index) {
+  selected.value = index;
+  await nextTick();
+  const box = boxes.value[index];
+  if (!box) return;
+  const target = box.metadata.type === "text" ? textInputEl.value : descInputEl.value;
+  if (!target) return;
+  target.focus();
+  const end = target.value.length;
+  target.setSelectionRange(end, end);
+}
+
 function patchCurrent(patch) {
   if (!current.value) return;
   Object.assign(current.value.metadata, patch);
@@ -429,6 +505,8 @@ function onKeyDown(event) {
 
 onBeforeUnmount(() => {
   unlisten();
+  viewportObserver?.disconnect();
+  viewportObserver = null;
 });
 </script>
 
@@ -526,9 +604,23 @@ onBeforeUnmount(() => {
   border-color: var(--c-text);
 }
 
+/* 固定高度的取景框（高度由脚本按 MAX_STAGE_HEIGHT 注入）：画框等比缩进来居中，
+   横屏时上下留底板色，竖屏时左右留底板色。内边距保证画框永远不贴边 */
+.bbox-viewport {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 8px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--c-matte);
+}
+
 .bbox-stage {
   position: relative;
-  width: 100%;
+  flex: 0 0 auto;
   overflow: hidden;
   border: 1px solid var(--c-line);
   border-radius: 10px;
@@ -632,8 +724,8 @@ onBeforeUnmount(() => {
 
 .bbox-handle {
   position: absolute;
-  width: 8px;
-  height: 8px;
+  width: var(--bbox-handle, 8px);
+  height: var(--bbox-handle, 8px);
   border: 1px solid var(--c-bg);
   border-radius: 2px;
   background: var(--c-text);
@@ -645,53 +737,53 @@ onBeforeUnmount(() => {
 }
 
 .bbox-handle.is-nw {
-  top: -5px;
-  left: -5px;
+  top: calc(var(--bbox-handle, 8px) / -2 - 1px);
+  left: calc(var(--bbox-handle, 8px) / -2 - 1px);
   cursor: nwse-resize;
 }
 
 .bbox-handle.is-n {
-  top: -5px;
+  top: calc(var(--bbox-handle, 8px) / -2 - 1px);
   left: 50%;
   transform: translateX(-50%);
   cursor: ns-resize;
 }
 
 .bbox-handle.is-ne {
-  top: -5px;
-  right: -5px;
+  top: calc(var(--bbox-handle, 8px) / -2 - 1px);
+  right: calc(var(--bbox-handle, 8px) / -2 - 1px);
   cursor: nesw-resize;
 }
 
 .bbox-handle.is-e {
   top: 50%;
-  right: -5px;
+  right: calc(var(--bbox-handle, 8px) / -2 - 1px);
   transform: translateY(-50%);
   cursor: ew-resize;
 }
 
 .bbox-handle.is-se {
-  bottom: -5px;
-  right: -5px;
+  bottom: calc(var(--bbox-handle, 8px) / -2 - 1px);
+  right: calc(var(--bbox-handle, 8px) / -2 - 1px);
   cursor: nwse-resize;
 }
 
 .bbox-handle.is-s {
-  bottom: -5px;
+  bottom: calc(var(--bbox-handle, 8px) / -2 - 1px);
   left: 50%;
   transform: translateX(-50%);
   cursor: ns-resize;
 }
 
 .bbox-handle.is-sw {
-  bottom: -5px;
-  left: -5px;
+  bottom: calc(var(--bbox-handle, 8px) / -2 - 1px);
+  left: calc(var(--bbox-handle, 8px) / -2 - 1px);
   cursor: nesw-resize;
 }
 
 .bbox-handle.is-w {
   top: 50%;
-  left: -5px;
+  left: calc(var(--bbox-handle, 8px) / -2 - 1px);
   transform: translateY(-50%);
   cursor: ew-resize;
 }
@@ -713,6 +805,9 @@ onBeforeUnmount(() => {
 
 .panel-input:focus {
   border-color: var(--accent-yellow);
+  /* 程序化聚焦时也一眼能看出焦点落在哪个框上 */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-yellow) 24%, transparent);
+  caret-color: var(--accent-yellow);
 }
 
 textarea.panel-input {

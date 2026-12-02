@@ -616,7 +616,9 @@
           :label="field.label"
           :hint="`#${field.nodeId} ${field.key}`"
           :value="valueOf(field)"
+          :open="loraOpenOf(field)"
           @update="setValue(field, $event)"
+          @toggle="setLoraOpen(field, $event)"
         />
 
         <!-- 边界框：固定放在所有参数与 LoRA 之后 -->
@@ -1586,6 +1588,17 @@ const editableFields = computed(() =>
 const loraFields = computed(() => fields.value.filter((field) => field.type === "lora"));
 const bboxFields = computed(() => fields.value.filter((field) => field.type === "bbox"));
 
+// LoRA 列表的展开状态：只影响显示，存在节点数据里随画布保存，刷新/重开面板后保持
+function loraOpenOf(field) {
+  const map = props.data.loraOpen;
+  return !!(map && map[field.id]);
+}
+
+// 整体替换对象，撤销快照才能拿到稳定的旧值
+function setLoraOpen(field, open) {
+  props.data.loraOpen = { ...(props.data.loraOpen || {}), [field.id]: !!open };
+}
+
 // 提示词框常驻：取第一个文本类字段作为提示词；工作流没暴露文本字段时只作占位输入
 const promptField = computed(
   () => editableFields.value.find((field) => field.type === "textarea" || field.type === "text") || null
@@ -1603,16 +1616,24 @@ let promptResize = null;
 function startPromptResize(event) {
   if (promptResizing.value) return;
   promptResizing.value = true;
-  promptResize = { y: event.clientY, h: promptHeight.value };
+  promptResize = {
+    y: event.clientY,
+    h: promptHeight.value,
+    // 面板整体跟着画布缩放，屏幕位移要换算回画布坐标，否则拖起来跟不上鼠标
+    zoom: flow.viewport.value.zoom || 1,
+  };
   document.body.style.cursor = "row-resize";
   document.body.style.userSelect = "none";
+  // 松手落在画布空白处时，浏览器把 click 派给共同祖先，会取消选中导致面板收回
+  window.addEventListener("click", suppressPanelClick, true);
   window.addEventListener("pointermove", onPromptResize);
   window.addEventListener("pointerup", endPromptResize);
 }
 
 function onPromptResize(event) {
   if (!promptResize) return;
-  const next = promptResize.h + (event.clientY - promptResize.y);
+  const zoom = promptResize.zoom || 1;
+  const next = promptResize.h + (event.clientY - promptResize.y) / zoom;
   promptHeight.value = Math.min(PROMPT_MAX_H, Math.max(PROMPT_MIN_H, next));
 }
 
@@ -1623,6 +1644,8 @@ function endPromptResize() {
   document.body.style.userSelect = "";
   window.removeEventListener("pointermove", onPromptResize);
   window.removeEventListener("pointerup", endPromptResize);
+  // click 在 pointerup 之后才派发，等这轮事件走完再撤销拦截
+  setTimeout(() => window.removeEventListener("click", suppressPanelClick, true), 0);
 }
 
 onBeforeUnmount(endPromptResize);

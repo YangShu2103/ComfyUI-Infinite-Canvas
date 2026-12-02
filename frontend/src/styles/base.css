@@ -31,6 +31,8 @@
   --c-on-accent: #14140f;
   --c-canvas-grid: #2a2a33;
   --c-edge: #3c3c48;
+  /* 边界框画框的底板：画框按比例缩进视口后，两侧留白用它填 */
+  --c-matte: #16161b;
   /* 图片编辑器（扩图/裁剪）选框：叠在图片上，两种主题下都要清晰可辨 */
   --c-editor-outline: rgba(255, 255, 255, 0.45);
   --c-editor-handle: #ffffff;
@@ -71,6 +73,8 @@ html[data-theme="light"] {
   --c-on-accent: #1f2200;
   --c-canvas-grid: #d9d9e1;
   --c-edge: #c2c2cc;
+  /* 边界框画框的底板：画框按比例缩进视口后，两侧留白用它填 */
+  --c-matte: #e9e9ef;
   --c-editor-outline: rgba(0, 0, 0, 0.7);
   --c-editor-handle: #111318;
   --c-shadow: rgba(30, 30, 45, 0.14);

@@ -252,6 +252,8 @@ export function useCanvas({
           data?.text,
           toRaw(data?.params),
           toRaw(data?.randomFields),
+          // LoRA 列表的展开/收起：只影响显示，但也要落盘，重开面板后保持
+          toRaw(data?.loraOpen),
           mediaFingerprint(data?.media),
           mediaFingerprint(data?.inputMedia),
           preprocessFingerprint(data),

@@ -1,7 +1,28 @@
 <template>
   <div class="lora-box">
     <div class="lora-head">
-      <span class="lora-title" :title="hint">{{ label }}</span>
+      <div class="lora-head-main">
+        <span class="lora-title" :title="hint">{{ label }}</span>
+        <button
+          v-if="rows.length > COLLAPSED_ROWS"
+          class="lora-toggle"
+          :class="{ 'is-open': isOpen }"
+          type="button"
+          :title="isOpen ? `收起（只显示 ${COLLAPSED_ROWS} 条）` : `展开全部 ${rows.length} 条`"
+          @click.stop="toggleOpen"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+            <path
+              d="M6 9l6 6 6-6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      </div>
       <button class="lora-add" type="button" @click.stop="addRow">+ 添加 LoRA</button>
     </div>
 
@@ -10,87 +31,95 @@
     </div>
 
     <div
-      v-for="(row, i) in rows"
-      :key="i"
-      class="lora-row"
-      :class="{ 'is-off': !row.enabled }"
+      v-else
+      ref="listEl"
+      class="lora-list"
+      :class="{ 'is-open': isOpen, 'is-animating': animate }"
+      :style="listStyle"
     >
-      <label class="lora-switch" :class="{ 'is-on': row.enabled }" :title="row.enabled ? '已启用' : '已禁用'">
+      <div
+        v-for="(row, i) in rows"
+        :key="i"
+        class="lora-row"
+        :class="{ 'is-off': !row.enabled }"
+      >
+        <label class="lora-switch" :class="{ 'is-on': row.enabled }" :title="row.enabled ? '已启用' : '已禁用'">
+          <input
+            type="checkbox"
+            :checked="row.enabled"
+            @change="patchRow(i, { enabled: $event.target.checked })"
+            @keydown.stop
+          />
+          <span class="switch-track"><span class="switch-thumb" /></span>
+        </label>
+
+        <select
+          class="lora-input lora-pick"
+          :value="row.lora"
+          @change="patchRow(i, { lora: $event.target.value })"
+          @keydown.stop
+        >
+          <option v-if="!row.lora" value="" disabled>选择 LoRA</option>
+          <option v-for="name in optionsOf(row)" :key="name" :value="name">{{ name }}</option>
+        </select>
+
         <input
-          type="checkbox"
-          :checked="row.enabled"
-          @change="patchRow(i, { enabled: $event.target.checked })"
+          class="lora-input lora-num"
+          type="number"
+          step="0.05"
+          :value="row.strength"
+          title="模型强度"
+          @input="setStrength(i, $event.target.value)"
           @keydown.stop
         />
-        <span class="switch-track"><span class="switch-thumb" /></span>
-      </label>
+        <button
+          class="lora-clip"
+          :class="{ 'is-on': clipOpen[i] }"
+          type="button"
+          title="单独调整 CLIP 强度"
+          @click.stop="clipOpen[i] = !clipOpen[i]"
+        >
+          CLIP
+        </button>
+        <input
+          v-if="clipOpen[i]"
+          class="lora-input lora-num"
+          type="number"
+          step="0.05"
+          :value="row.strengthClip"
+          title="CLIP 强度"
+          @input="patchRow(i, { strengthClip: Number($event.target.value) || 0 })"
+          @keydown.stop
+        />
 
-      <select
-        class="lora-input lora-pick"
-        :value="row.lora"
-        @change="patchRow(i, { lora: $event.target.value })"
-        @keydown.stop
-      >
-        <option v-if="!row.lora" value="" disabled>选择 LoRA</option>
-        <option v-for="name in optionsOf(row)" :key="name" :value="name">{{ name }}</option>
-      </select>
+        <input
+          class="lora-input lora-words"
+          type="text"
+          :value="row.triggerWords"
+          placeholder="触发词"
+          spellcheck="false"
+          @input="patchRow(i, { triggerWords: $event.target.value })"
+          @keydown.stop
+        />
 
-      <input
-        class="lora-input lora-num"
-        type="number"
-        step="0.05"
-        :value="row.strength"
-        title="模型强度"
-        @input="setStrength(i, $event.target.value)"
-        @keydown.stop
-      />
-      <button
-        class="lora-clip"
-        :class="{ 'is-on': clipOpen[i] }"
-        type="button"
-        title="单独调整 CLIP 强度"
-        @click.stop="clipOpen[i] = !clipOpen[i]"
-      >
-        CLIP
-      </button>
-      <input
-        v-if="clipOpen[i]"
-        class="lora-input lora-num"
-        type="number"
-        step="0.05"
-        :value="row.strengthClip"
-        title="CLIP 强度"
-        @input="patchRow(i, { strengthClip: Number($event.target.value) || 0 })"
-        @keydown.stop
-      />
-
-      <input
-        class="lora-input lora-words"
-        type="text"
-        :value="row.triggerWords"
-        placeholder="触发词"
-        spellcheck="false"
-        @input="patchRow(i, { triggerWords: $event.target.value })"
-        @keydown.stop
-      />
-
-      <button class="lora-remove" type="button" title="删除这条 LoRA" @click.stop="removeRow(i)">
-        <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-          <path
-            d="M6 6l12 12M18 6L6 18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-          />
-        </svg>
-      </button>
+        <button class="lora-remove" type="button" title="删除这条 LoRA" @click.stop="removeRow(i)">
+          <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <path
+              d="M6 6l12 12M18 6L6 18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useLoras } from "../../../composables/useLoras.js";
 
 // 值是 ND Super LoRA Loader 的 lora_bundle：JSON 字符串数组
@@ -98,11 +127,43 @@ const props = defineProps({
   label: { type: String, default: "LoRA" },
   hint: { type: String, default: "" },
   value: { type: [String, Array], default: "" },
+  // 展开状态可以由外层托管（存进节点数据，随画布保存）；不传时退化成组件内部状态
+  open: { type: Boolean, default: null },
 });
-const emit = defineEmits(["update"]);
+const emit = defineEmits(["update", "toggle"]);
 
 const { loras, load } = useLoras();
 const clipOpen = reactive({});
+
+// 折叠状态下露出几行；必须和 .lora-list 的 max-height 计算保持一致
+const COLLAPSED_ROWS = 5;
+const innerOpen = ref(false);
+const listEl = ref(null);
+
+const isOpen = computed(() => (props.open == null ? innerOpen.value : props.open));
+
+// 展开时要有个具体的 max-height 才能过渡（none 无法参与 transition），
+// 所以量一次完整内容高度作为目标值；行数变化时重新量
+const fullHeight = ref(0);
+const animate = ref(false);
+
+const listStyle = computed(() =>
+  isOpen.value && fullHeight.value ? { maxHeight: `${fullHeight.value}px` } : null
+);
+
+function measureList() {
+  const el = listEl.value;
+  if (!el) return;
+  // scrollHeight 给的是不受 max-height 裁剪的内容高度
+  fullHeight.value = el.scrollHeight;
+}
+
+function toggleOpen() {
+  const next = !isOpen.value;
+  if (next) measureList();
+  if (props.open == null) innerOpen.value = next;
+  emit("toggle", next);
+}
 
 // 兼容后端读取的别名字段（on / strengthTwo / triggerWord），输出时统一成标准字段
 function normalize(item) {
@@ -148,7 +209,7 @@ function write(list) {
   emit("update", JSON.stringify(list));
 }
 
-function addRow() {
+async function addRow() {
   const list = rows.value.slice();
   list.push({
     lora: "",
@@ -161,6 +222,9 @@ function addRow() {
   });
   write(list);
   load();
+  // 新行加在末尾，折叠状态下可能落在可视区外，滚到底让人看见
+  await nextTick();
+  if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight;
 }
 
 function patchRow(index, patch) {
@@ -187,7 +251,19 @@ function optionsOf(row) {
   return loras.value;
 }
 
-onMounted(load);
+// 行数变化（增删）或展开状态变化后重新量高度，展开时 max-height 才能跟着内容走
+watch([() => rows.value.length, isOpen], async () => {
+  await nextTick();
+  measureList();
+});
+
+onMounted(async () => {
+  load();
+  measureList();
+  // 首帧直接落到最终高度，之后再开启过渡，避免面板一打开列表自己动一下
+  await nextTick();
+  animate.value = true;
+});
 </script>
 
 <style scoped>
@@ -206,6 +282,73 @@ onMounted(load);
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.lora-head-main {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 展开 / 收起：只在超出 COLLAPSED_ROWS 行时出现 */
+.lora-toggle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent-yellow) 42%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-yellow) 14%, transparent);
+  color: var(--accent-yellow);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.lora-toggle:hover {
+  border-color: var(--accent-yellow);
+  background: var(--accent-yellow);
+  color: var(--c-on-accent);
+}
+
+.lora-toggle svg {
+  transition: transform 0.18s ease;
+}
+
+.lora-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+/* 默认只露 5 行，超出滚动但不出滚动条（28px 行高 + 6px 间距）。
+   展开时由 listStyle 注入具体的 max-height，才能过渡 */
+.lora-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(28px * 5 + 6px * 4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.lora-list.is-animating {
+  transition: max-height 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lora-list.is-animating {
+    transition: none;
+  }
+}
+
+.lora-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .lora-title {

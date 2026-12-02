@@ -237,6 +237,8 @@ export function useGraph() {
       params: {},
       // 哪些随机数字段处于"每次运行刷新"模式：{ 字段id: true }
       randomFields: {},
+      // 多 LoRA 加载器是否展开：{ 字段id: true }，只影响显示，随画布保存
+      loraOpen: {},
       inputMedia: [],
     };
   }
@@ -1734,24 +1736,74 @@ export function useGraph() {
     return copyNodes(flow.getSelectedNodes?.value || []);
   }
 
-  // 复制节点时顺手把标记写进系统剪贴板：
-  // 粘贴时靠它判断「最近一次复制是在画布内」，否则系统里残留的旧图片会抢占粘贴
-  const NODE_CLIP_MARK = "infinite-canvas:copied-nodes";
+  // 复制节点时顺手把「可读文本 + 画布标记」写进系统剪贴板：
+  // - text/plain 放节点的可读内容，贴到别的软件里是有意义的文字，而不是一串哨兵
+  // - text/html 带上 data-infinite-canvas="nodes"，粘贴时靠它判断「最近一次复制发生在画布内」
+  // 用隐藏的 contenteditable + execCommand，而不是 navigator.clipboard：
+  // 后者只在 secure context 存在，用 http://192.168.x.x:8188 访问 ComfyUI 时是 undefined
+  const NODE_CLIP_ATTR = "data-infinite-canvas";
+  const NODE_CLIP_PATTERN = /data-infinite-canvas\s*=\s*["']?nodes/i;
+  // 最后一次写进剪贴板的可读文本。Chrome 复制 contenteditable 时会重新生成 HTML、
+  // 把 data-* 属性整个剥掉（实测），所以标记不能只靠属性，还要靠这段文本做指纹比对
+  let lastCopiedText = "";
 
-  function writeClipboardMark() {
+  // 只用于判断「剪贴板里是不是我们刚写进去的内容」，忽略空白差异
+  function clipFingerprint(text) {
+    return String(text || "").replace(/\s+/g, " ").trim();
+  }
+
+  // 剪贴板里的可读文本：文本节点取正文，其它节点取标题（提示词要异步拉字段，复制时拿不到）。
+  // 返回按行拆好的数组：写剪贴板时逐行成块，text/plain 里才能保住换行
+  // （整段塞进一个 div 的话，换行在序列化后会被压成空格）
+  function clipboardTextLines() {
+    const lines = [];
+    for (const entry of clipboard?.nodes || []) {
+      const data = entry.data || {};
+      const body = String(data.text || "").trim();
+      const title = String(data.title || "").trim();
+      const content = body || title;
+      if (!content) continue;
+      // 节点之间空一行，和节点内部的空行区分开
+      if (lines.length) lines.push("");
+      lines.push(...content.split(/\r?\n/).map((line) => line.trimEnd()));
+    }
+    // 极端情况下（节点既没正文也没标题）也要留点内容，否则剪贴板为空、paste 事件不会派发
+    if (!lines.length) lines.push(`已复制 ${clipboard?.nodes?.length || 0} 个节点`);
+    return lines;
+  }
+
+  function writeClipboardEnvelope() {
     try {
-      const el = document.createElement("textarea");
-      el.value = NODE_CLIP_MARK;
-      el.setAttribute("readonly", "");
-      el.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0;";
-      document.body.appendChild(el);
-      el.focus();
-      el.select();
-      el.setSelectionRange?.(0, el.value.length);
+      const lines = clipboardTextLines();
+      const host = document.createElement("div");
+      host.setAttribute("contenteditable", "true");
+      host.style.cssText =
+        "position:fixed;top:-1000px;left:-1000px;width:1px;height:1px;overflow:hidden;opacity:0;";
+      const payload = document.createElement("div");
+      payload.setAttribute(NODE_CLIP_ATTR, "nodes");
+      for (const line of lines) {
+        const row = document.createElement("div");
+        // 空行用 <br> 占位，否则空 div 会被序列化成一个没有高度的空块
+        if (line) row.textContent = line;
+        else row.appendChild(document.createElement("br"));
+        payload.appendChild(row);
+      }
+      host.appendChild(payload);
+      document.body.appendChild(host);
+
+      const range = document.createRange();
+      range.selectNodeContents(host);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
       document.execCommand("copy");
-      document.body.removeChild(el);
+      selection?.removeAllRanges();
+      document.body.removeChild(host);
+
+      // 剪贴板 text/plain 就是这些行用换行连起来，粘贴时拿它认自己写的内容
+      lastCopiedText = lines.join("\n");
     } catch {
-      // 写不进剪贴板就退回原来的判断逻辑
+      // 写不进剪贴板就退回内存快照，粘贴时靠兜底逻辑
     }
   }
 
@@ -1964,7 +2016,7 @@ export function useGraph() {
     }
     if (key === "c") {
       if (copySelection()) {
-        writeClipboardMark();
+        writeClipboardEnvelope();
         event.preventDefault();
       }
       return;
@@ -1983,7 +2035,7 @@ export function useGraph() {
   window.addEventListener("keydown", onCopyPasteKey);
 
   // 系统剪贴板里的图片（截图、从其它软件复制的图）：Ctrl/Cmd + V 直接在鼠标位置建节点。
-  // 剪贴板里没有图片时，仍然粘贴画布里复制的节点
+  // 文字内容建文本节点；都没有时粘贴画布里复制的节点
   function clipboardImageFiles(data) {
     const files = [];
     for (const item of Array.from(data?.items || [])) {
@@ -2002,21 +2054,46 @@ export function useGraph() {
     pasteHandled = true;
     clearTimeout(pasteFallback);
     pasteFallback = 0;
-    const images = clipboardImageFiles(data);
-    // 最近一次复制发生在画布内（剪贴板里是我们的标记）时，优先粘节点
+
+    const html = String(data.getData?.("text/html") || "");
+    const plain = String(data.getData?.("text/plain") || "");
+    // 最近一次复制发生在画布内？两种信号任选其一：
+    // 1) html 信封里的标记（Firefox / Safari 会保留 data-*，Chrome 会剥掉）
+    // 2) text/plain 与最后一次写进去的可读文本一致（Chrome 上的主信号）
     const fromCanvasCopy =
-      String(data.getData?.("text/plain") || "").trim() === NODE_CLIP_MARK;
+      NODE_CLIP_PATTERN.test(html) ||
+      (!!lastCopiedText && clipFingerprint(plain) === clipFingerprint(lastCopiedText));
+    // 鼠标不在画布上时贴到视口中心
+    const point = pastePointer || {
+      x: window.innerWidth / 2,
+      y: window.innerHeight / 2,
+    };
+
+    if (fromCanvasCopy) {
+      // 内存快照还在就粘节点；快照没了（刷新过页面、换了标签页）降级成下面的文本分支
+      if (pasteClipboard()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
+
+    const images = clipboardImageFiles(data);
     if (images.length && !fromCanvasCopy) {
       event.preventDefault();
       event.stopPropagation();
-      // 鼠标不在画布上时贴到视口中心
-      const point = pastePointer || {
-        x: window.innerWidth / 2,
-        y: window.innerHeight / 2,
-      };
       await importMedia(point.x, point.y, images);
       return;
     }
+
+    // 系统剪贴板里是文字：在鼠标位置建一个文本节点，把文字带进去
+    if (plain.trim()) {
+      event.preventDefault();
+      event.stopPropagation();
+      spawnPromptNodeAt(plain.trim(), point.x, point.y);
+      return;
+    }
+
     if (pasteClipboard()) event.preventDefault();
   }
 
