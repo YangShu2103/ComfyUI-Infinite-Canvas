@@ -289,14 +289,37 @@
                   >
                     {{ row.children.length ? (row.root || expanded.has(row.path) ? "▾" : "▸") : "·" }}
                   </button>
-                  <span class="tree-name" :title="row.path">{{ row.label }}</span>
-                  <span v-if="row.orphan" class="tree-orphan">已删除</span>
+                  <span class="tree-label">
+                    <span class="tree-name" :title="row.path">{{ row.label }}</span>
+                    <span v-if="row.orphan" class="tree-orphan">已删除</span>
+                  </span>
                   <span class="tree-count">{{ row.count }}</span>
                   <span class="tree-tools">
-                    <button type="button" title="新建子分类" @click.stop="createFolder(row)">＋</button>
-                    <template v-if="!row.root">
-                      <button type="button" title="重命名分类" @click.stop="renameFolder(row)">✎</button>
-                      <button type="button" title="删除分类" @click.stop="removeFolder(row)">×</button>
+                    <!-- 画布已删除：只能整目录删掉，不再提供「新建子分类」 -->
+                    <button
+                      v-if="row.orphan"
+                      class="is-danger"
+                      type="button"
+                      title="删除这个画布的全部收藏"
+                      @click.stop="removeFolder(row)"
+                    >
+                      <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+                        <path
+                          d="M4 7h16M9 7V5h6v2M6.5 7l1 13h9l1-13M10 11v6M14 11v6"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <template v-else>
+                      <button type="button" title="新建子分类" @click.stop="createFolder(row)">＋</button>
+                      <template v-if="!row.root">
+                        <button type="button" title="重命名分类" @click.stop="renameFolder(row)">✎</button>
+                        <button type="button" title="删除分类" @click.stop="removeFolder(row)">×</button>
+                      </template>
                     </template>
                   </span>
                 </div>
@@ -1313,8 +1336,14 @@ async function renameFolder(row) {
 }
 
 async function removeFolder(row) {
-  if (row.root) return;
-  const ok = window.confirm(`删除分类「${row.name}」？里面的收藏素材会一起删除。`);
+  // 已删除画布留下的收藏目录（orphan 根）也允许删：那是一整块无主资产，只能整体清掉
+  if (row.root && !row.orphan) return;
+  const name = row.label || row.name;
+  const ok = window.confirm(
+    row.orphan
+      ? `删除「${name}」的全部收藏？这个画布已经删掉了，目录里的素材会一起删除，且无法恢复。`
+      : `删除分类「${name}」？里面的收藏素材会一起删除。`
+  );
   if (!ok) return;
   const data = await postProperty("remove", { canvas: row.ctx.canvas, path: row.ctx.path });
   if (!data) return;
@@ -2852,8 +2881,17 @@ function placePreview(width, height, ready) {
   opacity: 0.5;
 }
 
-.tree-name {
+/* 名称和「已删除」标记贴在一起，剩余宽度由这层吃掉，标记不再被推到最右边 */
+.tree-label {
   flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tree-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2911,6 +2949,18 @@ function placePreview(width, height, ready) {
 .tree-tools button:hover {
   background: color-mix(in srgb, var(--c-text) 12%, transparent);
   color: var(--c-text);
+}
+
+/* 删除整块无主收藏：红色垃圾桶，和新建 / 重命名区分开 */
+.tree-tools button.is-danger {
+  display: grid;
+  place-items: center;
+  color: var(--c-danger);
+}
+
+.tree-tools button.is-danger:hover {
+  background: color-mix(in srgb, var(--c-danger) 18%, transparent);
+  color: var(--c-danger);
 }
 
 .tree-empty {

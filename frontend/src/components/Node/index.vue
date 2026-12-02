@@ -3057,6 +3057,9 @@ async function run() {
    四边内边距共用 --prompt-pad，文字和按钮对齐同一套留白 */
 .panel-prompt {
   --prompt-pad: 8px;
+  /* 底栏高度：按钮 28px + 上下内边距 8px×2。输入框的 padding-bottom 也用它，
+     滚动到底时最后一行才不会被底栏的实色渐变盖住 */
+  --prompt-footer: 44px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -3073,10 +3076,11 @@ async function run() {
 }
 
 /* 主提示词框：去掉自身边框融进容器，高度由底边的分隔条拖动。
-   高度里含了底栏那 44px，3 行文字正好停在渐变开始的位置 */
+   下内边距留出整条底栏，滚到底时最后一行停在底栏上方而不是被渐变遮住 */
 .panel-prompt .panel-text {
   min-height: 106px;
   padding: var(--prompt-pad);
+  padding-bottom: var(--prompt-footer);
   border: 0;
   background: transparent;
   resize: none;
