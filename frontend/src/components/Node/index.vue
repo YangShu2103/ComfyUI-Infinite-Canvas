@@ -1996,6 +1996,18 @@ watch(
   { immediate: true }
 );
 
+// 工作流配置在别处改过（保存字段 / 增删 / 改名 / 排序）：
+// 面板开着就立刻重拉，关着的节点下次展开时上面的 watch 会重新加载
+function onWorkflowsChanged() {
+  if (!panelOpen.value) return;
+  loadWorkflowNames();
+  loadFields();
+}
+window.addEventListener("infinite-canvas:workflows-changed", onWorkflowsChanged);
+onBeforeUnmount(() => {
+  window.removeEventListener("infinite-canvas:workflows-changed", onWorkflowsChanged);
+});
+
 const runError = ref("");
 
 // 当前节点还没结束的上游（上传 / 等待 / 排队 / 运行 / 刚完成）

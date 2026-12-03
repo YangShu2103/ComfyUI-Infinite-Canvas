@@ -3137,32 +3137,9 @@ export function useGraph() {
   }
 
   // ------------------------------------------------------------ 预处理
-  // 工作流字段缓存：创建下游节点时要把分镜提示词写进工作流第一个文本字段
-  const workflowFieldsCache = new Map();
-
-  async function fetchWorkflowFields(name) {
-    if (!name) return [];
-    if (workflowFieldsCache.has(name)) return workflowFieldsCache.get(name);
-    try {
-      const response = await fetch(
-        `/infinite_canvas/api/workflows/${encodeURIComponent(name)}/fields`
-      );
-      const data = await response.json();
-      const fields = (data.fields || []).map((field) => ({
-        ...field,
-        id: `${field.nodeId}.${field.key}`,
-      }));
-      workflowFieldsCache.set(name, fields);
-      return fields;
-    } catch {
-      return [];
-    }
-  }
-
-  // 工作流配置改了之后缓存作废
-  window.addEventListener("infinite-canvas:workflows-changed", () => {
-    workflowFieldsCache.clear();
-  });
+  // 创建下游节点时要把分镜提示词写进工作流第一个文本字段。
+  // 字段定义统一走 useWorkflowFields 的共用缓存，它自己监听 workflows-changed 作废
+  const fetchWorkflowFields = loadWorkflowFields;
 
   // 分镜下游节点的落位：没勾「继承」的分镜在预处理节点右侧一列往下排；
   // 勾了的分镜接在前一个分镜节点右侧偏下，形成斜向串联

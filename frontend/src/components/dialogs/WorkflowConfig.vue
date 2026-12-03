@@ -209,7 +209,9 @@ async function saveAddress() {
   }
 }
 
-async function loadWorkflows() {
+// notifyChange：列表真的变了（上传 / 删除 / 排序回滚）才通知画布。
+// 只是打开对话框刷新一遍列表时不用通知，否则所有展开的节点面板会被白刷一次
+async function loadWorkflows(notifyChange = false) {
   try {
     const data = await request("/workflows");
     workflows.value = data.workflows || [];
@@ -219,8 +221,10 @@ async function loadWorkflows() {
       currentWorkflow.value = null;
       if (workflows.value.length) await selectWorkflow(workflows.value[0].name);
     }
-    // 让画布同步最新顺序/第一条工作流
-    window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
+    if (notifyChange) {
+      // 让画布同步最新顺序 / 第一条工作流
+      window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
+    }
   } catch (err) {
     notify(err.message, true);
   }
@@ -265,7 +269,7 @@ async function onDrop(event, index) {
     window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
   } catch (err) {
     notify(err.message, true);
-    await loadWorkflows();
+    await loadWorkflows(true);
   }
 }
 
@@ -321,6 +325,8 @@ async function saveFields() {
     fields.value = data.fields || [];
     fieldsDirty.value = false;
     notify("配置已保存");
+    // 通知画布：字段定义变了，缓存作废、开着的节点面板重新拉一次
+    window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
   } catch (err) {
     notify(err.message, true);
   }
@@ -356,7 +362,7 @@ async function onFiles(event) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, workflow }),
       });
-      await loadWorkflows();
+      await loadWorkflows(true);
       await selectWorkflow(saved.name);
       notify(`已保存 ${saved.name}`);
     } catch (err) {
@@ -375,7 +381,7 @@ async function removeWorkflow() {
     fields.value = [];
     fieldsDirty.value = false;
     inspecting.value = "";
-    await loadWorkflows();
+    await loadWorkflows(true);
     notify("已删除");
   } catch (err) {
     notify(err.message, true);
