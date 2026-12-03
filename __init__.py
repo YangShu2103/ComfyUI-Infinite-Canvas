@@ -408,11 +408,13 @@ def _prompt_type(value):
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 _VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v")
 _AUDIO_EXTS = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac")
-_ASSET_EXTS = _IMAGE_EXTS + _VIDEO_EXTS + _AUDIO_EXTS
+# 纯文本类：ComfyUI 的文本输出节点常往 output 里落 txt，资产库按「文本」单列一档
+_TEXT_EXTS = (".txt", ".md", ".csv", ".log")
+_ASSET_EXTS = _IMAGE_EXTS + _VIDEO_EXTS + _AUDIO_EXTS + _TEXT_EXTS
 
 
 def _asset_category(filename):
-    """把素材分成 photo / video / audio，资产库按这个做二级分类"""
+    """把素材分成 photo / video / audio / text，资产库按这个做二级分类"""
     lower = (filename or "").lower()
     if lower.endswith(_IMAGE_EXTS):
         return "photo"
@@ -420,6 +422,8 @@ def _asset_category(filename):
         return "video"
     if lower.endswith(_AUDIO_EXTS):
         return "audio"
+    if lower.endswith(_TEXT_EXTS):
+        return "text"
     return None
 
 
@@ -491,6 +495,26 @@ def _list_assets(kind):
 
     items.sort(key=lambda item: item["updated"], reverse=True)
     return items
+
+
+def _filter_assets(files, category="all", hidden=None, keyword=""):
+    """分类 / 排除 / 关键字过滤。
+
+    必须在分页之前调用：total 和每页条数都要按过滤后的结果算，
+    否则被排除的文件会占掉名额，翻页时出现空档。
+    """
+    result = files
+    if hidden:
+        result = [item for item in result if item["category"] not in hidden]
+    if category and category != "all":
+        result = [item for item in result if item["category"] == category]
+    if keyword:
+        result = [
+            item
+            for item in result
+            if keyword in item["filename"].lower() or keyword in item["subfolder"].lower()
+        ]
+    return result
 
 
 # ---------------------------------------------------------------- 缩略图
@@ -2191,8 +2215,16 @@ def register_routes(app):
             return web.json_response({"error": "type 只支持 input / output"}, status=400)
 
         category = str(request.query.get("category", "all") or "all")
-        if category not in ("all", "photo", "video", "audio"):
+        if category not in ("all", "photo", "video", "audio", "text"):
             category = "all"
+
+        # 要排除的分类：画布里的资产库只放能拖出来的媒体，文本走「资产管理」对话框。
+        # 必须在分页前过滤，否则 total 和每页条数都会算进被排除的文件
+        hidden = {
+            part.strip()
+            for part in str(request.query.get("hide", "") or "").split(",")
+            if part.strip()
+        }
 
         # 关键字搜索：文件名 / 子目录，不区分大小写
         keyword = str(request.query.get("q", "") or "").strip().lower()
@@ -2208,15 +2240,9 @@ def register_routes(app):
         offset = max(0, offset)
         limit = min(max(1, limit), 200)
 
-        files = _list_assets(kind)
-        if category != "all":
-            files = [item for item in files if item["category"] == category]
-        if keyword:
-            files = [
-                item
-                for item in files
-                if keyword in item["filename"].lower() or keyword in item["subfolder"].lower()
-            ]
+        files = _filter_assets(
+            _list_assets(kind), category=category, hidden=hidden, keyword=keyword
+        )
         return web.json_response(
             {
                 "type": kind,

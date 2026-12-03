@@ -112,6 +112,7 @@
             :class="{
               'is-active': activeKey === assetKey(file),
               'is-selected': selected.has(assetKey(file)),
+              'is-text': file.category === 'text',
             }"
             :title="file.filename"
             @click="selectFile(file, $event)"
@@ -162,10 +163,39 @@
                   :src="assetUrl(activeFile)"
                   controls
                 />
+                <!-- 文本素材没有画面，直接把正文铺在预览区 -->
+                <pre v-else-if="activeFile.category === 'text'" class="am-preview-text">{{ previewText || "读取中…" }}</pre>
                 <img v-else :src="assetUrl(activeFile)" :alt="activeFile.filename" />
 
                 <!-- 下载 / 删除：浮在预览区右上角 -->
                 <div class="am-preview-tools">
+                  <button
+                    v-if="activeFile.category === 'text'"
+                    type="button"
+                    title="复制文本"
+                    :disabled="!previewText"
+                    @click="copyPreviewText"
+                  >
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                      <rect
+                        x="9"
+                        y="9"
+                        width="11"
+                        height="11"
+                        rx="2.5"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                      />
+                      <path
+                        d="M15 6.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h.5"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                  </button>
                   <button type="button" title="下载" @click="downloadOne(activeFile)">
                     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
                       <path
@@ -249,6 +279,7 @@ const CATEGORIES = [
   { value: "photo", label: "图片" },
   { value: "video", label: "视频" },
   { value: "audio", label: "音频" },
+  { value: "text", label: "文本" },
 ];
 
 const kind = ref("input");
@@ -269,6 +300,28 @@ const hasMore = computed(() => !exhausted.value && assets.value.length < total.v
 
 const activeFile = ref(null);
 const activeKey = computed(() => (activeFile.value ? assetKey(activeFile.value) : ""));
+
+// 文本素材的预览正文：选中时按文件地址读一份，只截前 5 万字
+const PREVIEW_TEXT_CHARS = 50000;
+const previewText = ref("");
+let previewSeq = 0;
+
+async function loadPreviewText(file) {
+  const seq = ++previewSeq;
+  try {
+    const res = await fetch(assetUrl(file));
+    if (!res.ok) return;
+    const raw = await res.text();
+    if (seq === previewSeq) previewText.value = raw.slice(0, PREVIEW_TEXT_CHARS);
+  } catch {
+    /* 读不到就停在占位文案 */
+  }
+}
+
+watch(activeFile, (file) => {
+  previewText.value = "";
+  if (file && file.category === "text") loadPreviewText(file);
+});
 const metaData = ref(null);
 const metaLoading = ref(false);
 // 后端已从内嵌工作流里挑出「提示词」节点，前端直接展示原文
@@ -607,21 +660,29 @@ function fallbackCopy(text) {
   return ok;
 }
 
-async function copyPrompt() {
-  const text = promptText.value;
-  if (!text) return;
-
+// 统一的写剪贴板入口：优先异步 API，被拦就退回 execCommand
+async function writeClipboard(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try {
       await navigator.clipboard.writeText(text);
-      toast("提示词已复制");
-      return;
+      return true;
     } catch {
       // 落到下面的兜底
     }
   }
-  if (fallbackCopy(text)) toast("提示词已复制");
-  else toast("复制失败");
+  return fallbackCopy(text);
+}
+
+async function copyPrompt() {
+  const text = promptText.value;
+  if (!text) return;
+  toast((await writeClipboard(text)) ? "提示词已复制" : "复制失败");
+}
+
+// 文本素材：把预览区读到的正文复制走
+async function copyPreviewText() {
+  if (!previewText.value) return;
+  toast((await writeClipboard(previewText.value)) ? "文本已复制" : "复制失败");
 }
 
 function close() {
@@ -953,6 +1014,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
   letter-spacing: 0.06em;
 }
+/* 文本素材没有透明通道，去掉棋盘格底 */
+.am-cell.is-text {
+  background-image: none;
+  background-color: var(--c-surface-3);
+}
 
 .am-badge {
   position: absolute;
@@ -1068,6 +1134,14 @@ onBeforeUnmount(() => {
 .am-preview-tools button:hover {
   background: rgba(32, 32, 40, 0.9);
 }
+/* 文本还在读取时复制按钮不可用 */
+.am-preview-tools button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.am-preview-tools button:disabled:hover {
+  background: rgba(16, 16, 20, 0.72);
+}
 
 .am-preview-tools button.is-danger {
   border-color: rgba(255, 143, 143, 0.35);
@@ -1112,6 +1186,21 @@ onBeforeUnmount(() => {
 
 .am-preview-body audio {
   width: 100%;
+}
+/* 文本素材：正文铺满预览区，长文件自己滚；顶部留出右上角下载/删除按钮的高度 */
+.am-preview-text {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 38px 14px 14px;
+  overflow: auto;
+  color: var(--c-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
 /* 文件名叠在预览下方，信息再下一行 */

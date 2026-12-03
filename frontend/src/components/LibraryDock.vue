@@ -907,7 +907,9 @@ async function changePromptType(item, type) {
 
 // 下方默认看 output（产出），可以切到 input
 const kind = ref("output");
-// 二级分类：全部 / 图片 / 音频 / 视频
+// 二级分类：全部 / 图片 / 视频 / 音频
+// 文本不在这里出现：画布里的资产库只放能拖出来建节点的媒体，
+// 文本的管理和预览都放到「资产管理」对话框里
 const CATEGORIES = [
   { value: "all", label: "全部" },
   { value: "photo", label: "图片" },
@@ -1897,6 +1899,8 @@ function fetchAssets(offset, assetKind, assetCategory) {
     category: assetCategory,
     offset: String(offset),
     limit: String(PAGE_LIMIT),
+    // 画布里的资产库不展示文本文件，后端在分页前就剔掉，total 才不会多算
+    hide: "text",
   });
   return fetch(`/infinite_canvas/api/library/assets?${params.toString()}`).then(
     (response) => response.json()

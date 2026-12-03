@@ -490,7 +490,12 @@
 
         <!-- 其余字段：自动换行的小控件，顺序为 开关 → 下拉框 → 其他 → 随机数 -->
         <div v-if="gridFields.length" class="panel-fields">
-          <div v-for="field in gridFields" :key="field.id" class="panel-field">
+          <div
+            v-for="field in gridFields"
+            :key="field.id"
+            class="panel-field"
+            :class="{ 'is-wide': field.type === 'textarea' }"
+          >
             <label class="panel-field-label" :title="`#${field.nodeId} ${field.key}`">
               {{ field.label }}
             </label>
@@ -498,12 +503,33 @@
             <textarea
               v-if="field.type === 'textarea'"
               class="panel-text"
+              :style="{ height: `${fieldHeightOf(field)}px` }"
               :value="valueOf(field)"
               :placeholder="field.label"
               spellcheck="false"
               @input="setValue(field, $event.target.value)"
               @keydown.stop
             />
+            <!-- 提示词以外的多行文本：右下角抓手单独调高度 -->
+            <div
+              v-if="field.type === 'textarea'"
+              class="panel-text-grip"
+              :class="{ 'is-dragging': fieldResizing === field.id }"
+              title="拖动调整高度"
+              @pointerdown.stop.prevent="startFieldResize(field, $event)"
+              @mousedown.stop
+              @click.stop
+            >
+              <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
+                <path
+                  d="M13 3L3 13M13 8l-5 5M13 12l-1 1"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
             <input
               v-else-if="field.type === 'text'"
               class="panel-input panel-input-wide"
@@ -1649,6 +1675,59 @@ function endPromptResize() {
 }
 
 onBeforeUnmount(endPromptResize);
+
+// 提示词以外的多行文本字段：各自占一整行，高度由左下角抓手单独拖。
+// 高度只存组件内（按字段 id），和提示词框一样不写进节点数据，重开面板回到默认
+const FIELD_TEXT_MIN_H = 60;
+const FIELD_TEXT_MAX_H = 480;
+const fieldHeights = ref({});
+const fieldResizing = ref("");
+let fieldResize = null;
+
+function fieldHeightOf(field) {
+  return fieldHeights.value[field.id] ?? FIELD_TEXT_MIN_H;
+}
+
+function startFieldResize(field, event) {
+  if (fieldResize) return;
+  fieldResizing.value = field.id;
+  fieldResize = {
+    id: field.id,
+    y: event.clientY,
+    h: fieldHeightOf(field),
+    // 面板跟着画布缩放，屏幕位移要换算回画布坐标
+    zoom: flow.viewport.value.zoom || 1,
+  };
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  // 松手落在画布空白处会触发取消选中把面板收回，拦掉随后的一次 click
+  window.addEventListener("click", suppressPanelClick, true);
+  window.addEventListener("pointermove", onFieldResize);
+  window.addEventListener("pointerup", endFieldResize);
+}
+
+function onFieldResize(event) {
+  if (!fieldResize) return;
+  const zoom = fieldResize.zoom || 1;
+  const next = fieldResize.h + (event.clientY - fieldResize.y) / zoom;
+  fieldHeights.value = {
+    ...fieldHeights.value,
+    [fieldResize.id]: Math.min(FIELD_TEXT_MAX_H, Math.max(FIELD_TEXT_MIN_H, next)),
+  };
+}
+
+function endFieldResize() {
+  if (!fieldResize) return;
+  fieldResize = null;
+  fieldResizing.value = "";
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+  window.removeEventListener("pointermove", onFieldResize);
+  window.removeEventListener("pointerup", endFieldResize);
+  setTimeout(() => window.removeEventListener("click", suppressPanelClick, true), 0);
+}
+
+onBeforeUnmount(endFieldResize);
 
 // 提示词框的插入目标：面板展开的节点都能接收，多选时一次写给所有节点
 const { open: openLibrary, registerTarget, unregisterTarget, registerReplace, unregisterReplace } =
@@ -3389,6 +3468,40 @@ async function run() {
 .panel-field .panel-text {
   width: 200px;
   height: 60px;
+}
+
+/* 提示词以外的多行文本：不挤在参数网格里，单独占一整行 */
+.panel-field.is-wide {
+  position: relative;
+  flex: 0 0 100%;
+  max-width: 100%;
+}
+
+.panel-field.is-wide .panel-text {
+  width: 100%;
+  min-height: 60px;
+}
+
+/* 右下角抓手：只改高度。压在输入框圆角外侧，正好避开 8px 内边距里的文字 */
+.panel-text-grip {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--c-muted-2);
+  opacity: 0.5;
+  cursor: ns-resize;
+  touch-action: none;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.panel-text-grip:hover,
+.panel-text-grip.is-dragging {
+  color: var(--c-accent);
+  opacity: 1;
 }
 
 .panel-slider {
