@@ -268,6 +268,29 @@
                 <!-- 编辑状态：工具栏直接摆在预览图上方 -->
                 <div v-if="editing" class="edit-top">
                   <div class="edit-row">
+                    <!--
+                      蒙板是图层开关，不是工具：工具（画笔/橡皮）决定「拿什么笔」，
+                      这个开关决定「涂在图像上还是蒙板上」。所以它不跟工具按钮排在一起，
+                      也不做四选一的互斥高亮 —— 打开蒙板时画笔仍然是亮的，因为它确实还在用。
+                      放在最前面：先决定画在哪，再决定拿什么笔，符合操作顺序。
+                    -->
+                    <label
+                      class="edit-layer"
+                      :class="{ 'is-on': maskMode }"
+                      title="蒙板图层（Q）：打开后用画笔/橡皮涂的是蒙板，不是图像"
+                      @mousedown.stop
+                    >
+                      <span class="edit-layer-text">蒙板</span>
+                      <span class="edit-switch" :class="{ 'is-on': maskMode }">
+                        <input
+                          type="checkbox"
+                          :checked="maskMode"
+                          @change="maskMode = $event.target.checked"
+                        />
+                        <span class="edit-switch-track"><span class="edit-switch-thumb" /></span>
+                      </span>
+                    </label>
+
                     <div class="edit-tools">
                       <button
                         type="button"
@@ -296,15 +319,6 @@
                       >
                         橡皮
                       </button>
-                      <button
-                        type="button"
-                        class="edit-tool"
-                        :class="{ 'is-active': maskMode }"
-                        title="蒙板（Q）"
-                        @click="maskMode = !maskMode"
-                      >
-                        蒙板
-                      </button>
                     </div>
 
                     <div v-if="editTool === 'brush' && !maskMode" class="edit-colors">
@@ -331,6 +345,24 @@
                         @pointerup="$event.target.blur()"
                       />
                       <span class="edit-size-value">{{ editSize }}px</span>
+                    </label>
+
+                    <!-- 蒙板强度只在蒙板模式出现：它改的是蒙板本身，不是画笔颜色 -->
+                    <label
+                      v-if="maskMode && editTool !== 'hand'"
+                      class="edit-size edit-opacity"
+                      title="蒙板强度：调到 50% 时应用，原图被蒙住的区域就是 50% 透明"
+                    >
+                      <span>强度</span>
+                      <input
+                        v-model.number="maskStrength"
+                        type="range"
+                        min="1"
+                        max="100"
+                        step="1"
+                        @pointerup="$event.target.blur()"
+                      />
+                      <span class="edit-size-value">{{ maskStrength }}%</span>
                     </label>
 
                     <div class="edit-history">
@@ -374,11 +406,13 @@
                   :tool="editTool"
                   :color="editColor"
                   :size="editSize"
+                  :mask-opacity="maskStrength"
                   :pan-mode="handMode"
                   :mask-mode="maskMode"
                   @select="emit('select', $event)"
                   @frame="onExportFrame"
                   @edit-state="onEditState"
+                  @mask-strength="maskStrength = $event"
                 />
               </div>
 
@@ -551,6 +585,11 @@ const editing = ref(false);
 const editTool = ref("brush");
 const editColor = ref("#000000");
 const editSize = ref(24);
+// 蒙板强度（1-100）：改的是**蒙板本身**。调到 50% 时应用，原图被蒙住的区域
+// 就是 50% 透明，不是画笔颜色变淡。画布上红色的浓度和最终 alpha 是同一个数，
+// 保证「看着对、应用后也对」。默认 45 = 旧版写死的红色浓度。
+const DEFAULT_MASK_STRENGTH = 45;
+const maskStrength = ref(DEFAULT_MASK_STRENGTH);
 // 蒙板模式：落笔写入红色蒙板层
 const maskMode = ref(false);
 const EDIT_COLORS = ["#000000", "#ffffff", "#ff3b30", "#ffcc00", "#34c759", "#0a84ff"];
@@ -610,10 +649,12 @@ async function applyEdit() {
             : oldOriginal,
           mask: maskItem ? { url: maskItem.url, ref: maskItem.ref, name: maskItem.name } : null,
           maskInverted: !!result.maskInverted,
+          // 蒙板强度跟着素材走：下次进编辑器直接是上次那个值，不用重新拖
+          maskStrength: Number(result.maskStrength) || DEFAULT_MASK_STRENGTH,
         };
       }
     } else if (result.maskTouched) {
-      // 蒙板被清空：图像恢复成不带 alpha 的原图
+      // 蒙板被清空：图像恢复成不带 alpha 的原图，强度也回到默认
       const restored = painted || oldOriginal;
       item = {
         ...old,
@@ -624,9 +665,10 @@ async function applyEdit() {
         original: null,
         mask: null,
         maskInverted: false,
+        maskStrength: null,
       };
     } else if (painted) {
-      item = { ...painted, original: null, mask: null, maskInverted: false };
+      item = { ...painted, original: null, mask: null, maskInverted: false, maskStrength: null };
     }
     if (item !== old) graph.replaceMediaItem(props.nodeId, props.index, { ...item, id: old.id });
   } catch (error) {
@@ -697,6 +739,20 @@ function onEditKeyDown(event) {
     shieldKey(event);
     const next = editSize.value + (key === "]" ? 2 : -2);
     editSize.value = Math.min(160, Math.max(2, next));
+  } else if (
+    (key === "-" || key === "=" || key === "+") &&
+    maskMode.value &&
+    editTool.value !== "hand"
+  ) {
+    // 蒙板模式下 -/= 调蒙板强度：1% 微调，Shift 10% 快调
+    shieldKey(event);
+    const step = event.shiftKey ? 10 : 1;
+    const delta = key === "-" ? -step : step;
+    maskStrength.value = Math.min(100, Math.max(1, maskStrength.value + delta));
+  } else if (key === "0" && !event.ctrlKey && !event.metaKey && maskMode.value) {
+    // 蒙板模式下单独按 0：强度回到默认（Ctrl/⌘+0 是「回到适应窗口」，不走这里）
+    shieldKey(event);
+    maskStrength.value = DEFAULT_MASK_STRENGTH;
   } else if (key === " " || key === "spacebar") {
     // 按住空格临时抓手
     shieldKey(event);
@@ -1148,6 +1204,83 @@ async function onMerge(blob, filename) {
   color: var(--c-accent);
 }
 
+/*
+  蒙板图层开关：标签 + switch，和工具按钮明显区分开 ——
+  按钮表达「选哪个工具」，开关表达「在哪个图层上画」，两种控件不该长一样。
+*/
+.edit-layer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 8px;
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+/* 开启状态只体现在 switch 本身（黄轨 + 滑块右移），外框不变色 */
+.edit-layer.is-on {
+  color: var(--c-text);
+}
+
+.edit-layer-text {
+  white-space: nowrap;
+}
+
+.edit-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.edit-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.edit-switch-track {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 2px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: var(--c-input-bg);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.edit-switch-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--c-muted-2);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.edit-switch.is-on .edit-switch-track {
+  border-color: var(--accent-yellow);
+  background: var(--accent-yellow);
+}
+
+.edit-switch.is-on .edit-switch-thumb {
+  transform: translateX(14px);
+  background: var(--c-on-accent);
+}
+
 .edit-colors {
   display: flex;
   gap: 8px;
@@ -1186,6 +1319,12 @@ async function onMerge(blob, filename) {
   width: 42px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* 透明度滑块：和「大小」并排，但不抢宽度，避免把工具栏挤成两行 */
+.edit-opacity {
+  flex: 0 1 140px;
+  min-width: 120px;
 }
 
 .edit-mini {

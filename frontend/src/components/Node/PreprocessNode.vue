@@ -128,7 +128,7 @@
           <div
             v-if="i > 0"
             class="pp-wait"
-            :title="'继承上一个任务：等它跑完，并把它的产物作为本段输入'"
+            :title="'等上一个任务跑完再提交本任务，并把它的产物作为本段输入（只影响先后顺序，不复制参数）'"
           >
             <span class="pp-wait-text">继承</span>
             <label class="pp-switch" :class="{ 'is-on': !!shot.wait }" @mousedown.stop>
@@ -773,22 +773,8 @@ function removeShot(index) {
 
 function toggleWait(shot, value) {
   graph?.captureUndo?.(true);
-  const index = shots.value.findIndex((item) => item.id === shot.id);
-  const prev = index > 0 ? shots.value[index - 1] : null;
-  // 打开继承：顺带把上方任务的素材 / 工作流 / 参数同步过来，省得重新配一遍。
-  // 提示词不动；上方任务没有素材时保留当前素材，避免把已有素材清空
-  if (value && prev) {
-    const media = shotMediaCopy(prev);
-    updateShot(shot.id, {
-      wait: true,
-      workflow: prev.workflow,
-      params: { ...prev.params },
-      randomFields: { ...prev.randomFields },
-      ...(media.length ? { media } : {}),
-    });
-    ensureFields(prev.workflow);
-    return;
-  }
+  // 只切换时序：等上一个任务跑完再提交。不再顺带复制它的
+  // 工作流 / 参数 / 素材 —— 那是配置，该由用户自己决定要不要调。
   updateShot(shot.id, { wait: value });
 }
 

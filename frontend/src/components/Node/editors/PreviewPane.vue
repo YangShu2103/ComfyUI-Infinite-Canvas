@@ -55,7 +55,7 @@
       @pointerdown.stop="onPaintPointerDown"
       @contextmenu.prevent
     />
-    <!-- 蒙板层：半透明红色显示，画在笔迹层之上 -->
+    <!-- 蒙板层：每一笔自带强度，显示层本身不透明（强度已经落在像素里） -->
     <canvas
       v-if="editing && isImage && item && !comparing"
       ref="maskEl"
@@ -69,7 +69,7 @@
     <div
       v-if="showBrushRing"
       class="brush-ring"
-      :class="{ 'is-mask': maskMode, 'is-eraser': tool === 'eraser' && !maskMode }"
+      :class="{ 'is-mask': maskMode, 'is-eraser': tool === 'eraser' }"
       :style="brushRingStyle"
     />
 
@@ -145,9 +145,12 @@ const props = defineProps({
   panMode: { type: Boolean, default: false },
   // 蒙板模式：落笔写入蒙板层而不是普通笔迹
   maskMode: { type: Boolean, default: false },
+  // 蒙板强度 1-100：只在蒙板模式生效。它改的是**蒙板本身**的强度——
+  // 调到 50% 时应用，原图被蒙住的区域就是 50% 透明，而不是画笔颜色变淡。
+  maskOpacity: { type: Number, default: 45 },
 });
 
-const emit = defineEmits(["select", "frame", "edit-state"]);
+const emit = defineEmits(["select", "frame", "edit-state", "mask-strength"]);
 
 const stageEl = ref(null);
 const compareRef = ref(null);
@@ -204,6 +207,10 @@ const brushRingStyle = computed(() => {
     top: `${brushCursor.y}px`,
   };
 });
+
+// 蒙板强度 0.01-1，同时决定两件事：画布上红色显示有多浓，以及应用后
+// 原图被蒙区域有多透明。两者必须是同一个数，否则「看着对、应用后不对」。
+const maskStrength = computed(() => clamp(props.maskOpacity, 1, 100) / 100);
 
 function onStagePointerMove(event) {
   if (!props.editing || !isImage.value || props.comparing) return;
@@ -343,6 +350,7 @@ function resetEditState() {
   maskBase.value = null;
   maskWhite = null;
   maskDirty = false;
+  activeStroke = null;
   brushCursor.visible = false;
   emit("edit-state", { canUndo: false, canRedo: false, hasStrokes: false, hasMask: false });
 }
@@ -360,6 +368,9 @@ function syncPaintRect() {
     canvas.style.top = `${r.top - s.top}px`;
     canvas.style.width = `${r.width}px`;
     canvas.style.height = `${r.height}px`;
+    // 位图尺寸跟图片原生分辨率一致，笔迹才不会被拉伸
+    if (canvas.width !== img.naturalWidth) canvas.width = img.naturalWidth;
+    if (canvas.height !== img.naturalHeight) canvas.height = img.naturalHeight;
   }
 }
 
@@ -387,6 +398,9 @@ function initPaint() {
   maskWhite.width = canvas.width;
   maskWhite.height = canvas.height;
   maskInverted.value = !!props.item?.maskInverted;
+  // 素材上存过强度就用它，否则回到默认
+  const saved = Number(props.item?.maskStrength);
+  if (saved > 0) emit("mask-strength", Math.min(100, Math.max(1, Math.round(saved))));
   maskDirty = false;
   loadMaskBase();
   syncPaintRect();
@@ -488,12 +502,12 @@ function strokeCtx(stroke) {
   const ctx = canvas.getContext("2d");
   ctx.save();
   if (stroke.mask) {
-    // 蒙板层始终用半透明红显示；反相时红底挖空，画笔变成“擦除红色”
-    const erasing = stroke.tool === "eraser";
+    // 笔迹一律画满白：强度在整层合成时才施加（见 compositeScaled），
+    // 直接写进笔触会让同一笔内部的重叠处越涂越浓
     ctx.globalCompositeOperation =
-      erasing !== maskInverted.value ? "destination-out" : "source-over";
-    ctx.strokeStyle = "#ff3b30";
-    ctx.fillStyle = "#ff3b30";
+      stroke.tool === "eraser" ? "destination-out" : "source-over";
+    ctx.strokeStyle = "#ffffff";
+    ctx.fillStyle = "#ffffff";
   } else {
     ctx.globalCompositeOperation =
       stroke.tool === "eraser" ? "destination-out" : "source-over";
@@ -547,9 +561,21 @@ function onPaintPointerDown(event) {
     tool: props.tool,
     color: props.maskMode ? "#ffffff" : props.color,
     size: brushSizeNatural(),
+    // 强度在这一笔落下的瞬间定格，之后拖滑块不会再改它
+    strength: props.maskMode ? Math.round(maskStrength.value * 100) : undefined,
     points: [paintPoint(event)],
   };
-  drawDot(activeStroke, activeStroke.points[0]);
+  if (activeStroke.mask) {
+    // 蒙板笔和橡皮都实时写进真实蒙板层，和普通画布上的橡皮一样即时。
+    // 落笔时先把这一笔的位图准备好，之后每帧「撤销旧的 → 贴上新的」，
+    // 这样既不会越拖越深（每帧都是重贴一次），也能立刻看到效果。
+    nextTick(() => {
+      syncPaintRect();
+      scheduleMaskRepaint();
+    });
+  } else {
+    drawDot(activeStroke, activeStroke.points[0]);
+  }
   window.addEventListener("pointermove", onPaintMove);
   window.addEventListener("pointerup", onPaintUp);
 }
@@ -559,14 +585,29 @@ function onPaintMove(event) {
   const point = paintPoint(event);
   const last = activeStroke.points[activeStroke.points.length - 1];
   if (Math.hypot(point.x - last.x, point.y - last.y) < 0.5) return;
-  drawSegment(activeStroke, last, point);
   activeStroke.points.push(point);
+  // 蒙板笔和橡皮都实时重画整层：从头重画意味着这一笔只施加一次强度，
+  // 既即时又不会越拖越深。整层重画不便宜，用 rAF 合并到每帧一次。
+  if (activeStroke.mask) scheduleMaskRepaint();
+  else drawSegment(activeStroke, last, point);
+}
+
+let maskRepaintRaf = 0;
+function scheduleMaskRepaint() {
+  if (maskRepaintRaf) return;
+  maskRepaintRaf = requestAnimationFrame(() => {
+    maskRepaintRaf = 0;
+    repaintMask();
+  });
 }
 
 function onPaintUp() {
   if (activeStroke) {
     if (activeStroke.mask) {
-      maskStrokes.value = [...maskStrokes.value, activeStroke];
+      // 这一笔已经实时贴在蒙板层上了，这里只是把它转成正式的一笔
+      const done = activeStroke;
+      activeStroke = null;
+      maskStrokes.value = [...maskStrokes.value, done];
       maskRedo.value = [];
       maskDirty = true;
       repaintMask();
@@ -611,26 +652,111 @@ function paintMaskShape(ctx, stroke) {
   ctx.stroke();
 }
 
-// 重建白色蒙板位图 + 红色显示层
+// 把一笔的形状单独画到一张临时画布上（不掺任何透明度）。
+// 擦除笔也照原样画成白色：destination-out 只有在直接作用于累积层时才有效，
+// 画在空白临时层上等于什么都没擦，所以这里统一返回纯形状。
+function renderMaskStroke(stroke, w, h) {
+  const layer = takeScratch(w, h);
+  const lctx = layer.getContext("2d");
+  lctx.globalCompositeOperation = "source-over";
+  lctx.strokeStyle = "#ffffff";
+  lctx.fillStyle = "#ffffff";
+  lctx.lineWidth = stroke.size;
+  lctx.lineCap = "round";
+  lctx.lineJoin = "round";
+  paintMaskShape(lctx, stroke);
+  return layer;
+}
+
+// 临时画布复用池：整层重绘每笔都要两张全尺寸画布，
+// 拖动时逐帧跑，反复 createElement 会明显掉帧
+const scratchPool = [];
+let scratchUsed = 0;
+function takeScratch(w, h) {
+  let c = scratchPool[scratchUsed];
+  if (!c) {
+    c = document.createElement("canvas");
+    scratchPool[scratchUsed] = c;
+  }
+  scratchUsed += 1;
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  const ctx = c.getContext("2d");
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.clearRect(0, 0, w, h);
+  return c;
+}
+function releaseScratch() {
+  scratchUsed = 0;
+}
+
+// 把一张不透明的白色蒙板图按给定强度合成进目标画布。
+// 擦除笔用 destination-out 直接作用在 target（已累积的蒙板）上，
+// 这样它才真的能挖掉先前笔画画出的那部分。
+function compositeScaled(target, source, alpha, erasing = false) {
+  const op = erasing ? "destination-out" : "source-over";
+  if (alpha >= 1) {
+    target.globalCompositeOperation = op;
+    target.drawImage(source, 0, 0);
+    target.globalCompositeOperation = "source-over";
+    return;
+  }
+  // 半透明擦除同样有效：先把形状缩到目标强度，再拿去挖
+  const scaled = takeScratch(source.width, source.height);
+  const sctx = scaled.getContext("2d");
+  sctx.globalAlpha = alpha;
+  sctx.drawImage(source, 0, 0);
+  target.globalCompositeOperation = op;
+  target.drawImage(scaled, 0, 0);
+  target.globalCompositeOperation = "source-over";
+}
+
+// 一笔的有效强度：没记 strength 的老笔画按 1 算，行为跟改动前一致
+function maskAlphaOf(stroke) {
+  const v = Number(stroke.strength);
+  if (!Number.isFinite(v) || v <= 0) return 1;
+  return Math.min(1, v / 100);
+}
+
+// 重建蒙板：白色位图 maskWhite 存「形状+强度」的合成结果，
+// 红色显示层只负责把它染红。强度逐笔定格，拖滑块不会动先前的笔画。
+// 正在画的那一笔也一起算进来 —— 整层每帧从头重画，所以同一笔
+// 无论重叠多少次都只施加一次强度，不会越拖越深。
 function repaintMask() {
   const display = maskEl.value;
   if (!display || !maskWhite) return;
+  const w = maskWhite.width;
+  const h = maskWhite.height;
+  releaseScratch();
   const wctx = maskWhite.getContext("2d");
-  wctx.clearRect(0, 0, maskWhite.width, maskWhite.height);
+  // 上一轮的 globalAlpha / 合成模式会留在上下文里，先归位再画
+  wctx.setTransform(1, 0, 0, 1, 0, 0);
+  wctx.globalAlpha = 1;
+  wctx.globalCompositeOperation = "source-over";
+  wctx.clearRect(0, 0, w, h);
   if (maskBase.value) {
-    wctx.drawImage(maskBase.value, 0, 0, maskWhite.width, maskWhite.height);
+    const src = takeScratch(w, h);
+    src.getContext("2d").drawImage(maskBase.value, 0, 0, w, h);
+    compositeScaled(wctx, src, baseMaskAlpha());
   }
   for (const stroke of maskStrokes.value) {
-    wctx.save();
-    wctx.globalCompositeOperation =
-      stroke.tool === "eraser" ? "destination-out" : "source-over";
-    wctx.strokeStyle = "#ffffff";
-    wctx.fillStyle = "#ffffff";
-    wctx.lineWidth = stroke.size;
-    wctx.lineCap = "round";
-    wctx.lineJoin = "round";
-    paintMaskShape(wctx, stroke);
-    wctx.restore();
+    const layer = renderMaskStroke(stroke, w, h);
+    compositeScaled(wctx, layer, maskAlphaOf(stroke), stroke.tool === "eraser");
+  }
+  // 正在画的那一笔：橡皮实时挖、画笔实时加，和普通画布一样即时
+  if (activeStroke && activeStroke.mask && activeStroke.points.length) {
+    const layer = renderMaskStroke(activeStroke, w, h);
+    compositeScaled(
+      wctx,
+      layer,
+      maskAlphaOf(activeStroke),
+      activeStroke.tool === "eraser"
+    );
   }
 
   const ctx = display.getContext("2d");
@@ -649,6 +775,13 @@ function repaintMask() {
     ctx.fillRect(0, 0, display.width, display.height);
   }
   ctx.globalCompositeOperation = "source-over";
+}
+
+// 外部存进来的蒙板底图强度记在素材上，没记就当满强度
+function baseMaskAlpha() {
+  const v = Number(props.item?.maskStrength);
+  if (!Number.isFinite(v) || v <= 0) return 1;
+  return Math.min(1, v / 100);
 }
 
 function undoEdit() {
@@ -729,10 +862,18 @@ async function exportEdit() {
 
   const painted = hasStrokes.value ? await canvasToBlob(output) : null;
   if (!hasMask.value) {
-    return { blob: painted, maskTouched: maskDirty, maskBlob: null, maskedBlob: null, maskInverted: false };
+    return {
+      blob: painted,
+      maskTouched: maskDirty,
+      maskBlob: null,
+      maskedBlob: null,
+      maskInverted: false,
+      maskStrength: null,
+    };
   }
 
-  // 蒙板 PNG（白色，不反相）：用于下次继续编辑
+  // maskWhite 里已经是「形状 + 逐笔强度」的合成结果，直接导出即可。
+  // 强度已经落在像素的 alpha 上，这里不能再整体缩放一次，否则强度被乘两遍。
   const maskBlob = await canvasToBlob(maskWhite);
 
   // alpha = 1 - 蒙板；反相后 alpha = 蒙板
@@ -763,7 +904,20 @@ async function exportEdit() {
     maskBlob,
     maskedBlob: await canvasToBlob(masked),
     maskInverted: maskInverted.value,
+    // 逐笔强度已经烘进像素，这里只把「下一笔的默认值」带出去，
+    // 下次进编辑器时滑块就停在你最后用的那个数
+    maskStrength: lastMaskStrength(),
   };
+}
+
+// 最后一笔用的强度；一笔都没有就保持素材上的原值
+function lastMaskStrength() {
+  for (let i = maskStrokes.value.length - 1; i >= 0; i -= 1) {
+    const v = Number(maskStrokes.value[i].strength);
+    if (Number.isFinite(v) && v > 0) return Math.round(v);
+  }
+  const saved = Number(props.item?.maskStrength);
+  return Number.isFinite(saved) && saved > 0 ? Math.round(saved) : null;
 }
 
 onMounted(() => {
@@ -780,6 +934,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointermove", onPaintMove);
   window.removeEventListener("pointerup", onPaintUp);
   if (paintSyncRaf) cancelAnimationFrame(paintSyncRaf);
+  if (maskRepaintRaf) cancelAnimationFrame(maskRepaintRaf);
   if (stageObserver) stageObserver.disconnect();
 });
 
@@ -925,12 +1080,12 @@ defineExpose({
   cursor: grab;
 }
 
-/* 蒙板层压在最上面：只有蒙板模式才接收指针事件 */
+/* 蒙板层：只有蒙板模式才接收指针事件，红色浓度已落在像素里 */
 .mask-layer {
   z-index: 3;
-  opacity: 0.45;
   pointer-events: none;
 }
+
 
 .mask-layer.is-active {
   pointer-events: auto;
@@ -968,6 +1123,12 @@ defineExpose({
   box-shadow:
     0 0 0 1px rgba(0, 0, 0, 0.5),
     0 0 10px rgba(255, 59, 48, 0.35);
+}
+
+/* 蒙板 + 橡皮：虚线圈要压住蒙板红的实线圈，否则两种工具看起来一样 */
+.brush-ring.is-mask.is-eraser {
+  border-style: dashed;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
 }
 
 .preview-stage > img {
