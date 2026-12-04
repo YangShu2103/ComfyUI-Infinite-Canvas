@@ -2227,6 +2227,31 @@ async function run() {
   clip-path: inset(0 0 0 50%);
 }
 
+/* 预览模式下舞台高度是固定的，参数一多面板就会顶出可视区。
+   超过上限时让面板内部滚动：节点本体保持可读大小，参数也不会丢 */
+.demo-node.is-preview .node-panel {
+  max-height: var(--preview-panel-max, none);
+  overflow-y: auto;
+  /* 滚动条细一点，别在缩放后的面板里显得笨重 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line) transparent;
+}
+
+/* 面板是纵向 flex，限高后子项默认会被压扁而不是溢出——
+   这样既滚不动、也量不到真实内容高度，所以一律关掉收缩 */
+.demo-node.is-preview .node-panel > * {
+  flex-shrink: 0;
+}
+
+.demo-node.is-preview .node-panel::-webkit-scrollbar {
+  width: 6px;
+}
+
+.demo-node.is-preview .node-panel::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--c-line);
+}
+
 /* 预处理派发的节点：左上角任务徽标，整体落在节点外框之上，避免遮挡素材 */
 .node-title-abs {
   position: absolute;

@@ -96,7 +96,11 @@
               v-else-if="previewData"
               ref="stageInnerEl"
               class="wf-stage-inner"
-              :style="{ '--stage-scale': stageScale, '--stage-top': `${stageTop}px` }"
+              :style="{
+                '--stage-scale': stageScale,
+                '--stage-top': `${stageTop}px`,
+                '--preview-panel-max': panelMax ? `${panelMax}px` : 'none',
+              }"
             >
               <Node
                 preview
@@ -129,7 +133,7 @@ export const meta = { key: "workflow", title: "工作流配置", order: 2 };
 </script>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
 import FloatingWindow from "../FloatingWindow/index.vue";
 import WorkflowPreview from "../WorkflowPreview/index.vue";
 import NodeFields from "../WorkflowPreview/NodeFields.vue";
@@ -176,6 +180,8 @@ const stageEl = ref(null);
 const stageInnerEl = ref(null);
 const stageScale = ref(1);
 const stageTop = ref(30);
+// 参数面板的高度上限（0 = 不限）。字段太多、缩到可读下限还放不下时才会用上
+const panelMax = ref(0);
 
 // 预览节点直接用内存里的字段，不再等保存：勾选 / 改类型 / 改标签都是即时的。
 // 子弹窗回传的字段没有 default，这里按工作流的字面量补上，面板才有初始值；
@@ -650,6 +656,10 @@ provide("canvasGraph", {
 const STAGE_PADDING = 14;
 // 节点标题挂在节点上方（top: -24px），舞台顶部至少要留出它的位置
 const STAGE_TITLE_ROOM = 30;
+// 参数面板挂在节点下方 21px（Node/index.vue 里 .node-panel 的 top）
+const PANEL_GAP = 21;
+// 缩到这个比例以下字就看不清了。宁可让参数面板内部滚动，也不再继续缩
+const STAGE_MIN_SCALE = 0.5;
 
 function measureStage() {
   const stage = stageEl.value;
@@ -658,16 +668,30 @@ function measureStage() {
   const node = inner.querySelector(".demo-node");
   const panel = inner.querySelector(".node-panel");
   if (!node) return;
-  const width = Math.max(node.offsetWidth, panel ? panel.offsetWidth : 0);
-  // 参数面板是绝对定位挂在节点下面的，不参与 offsetHeight，得单独量
-  const height = node.offsetHeight + (panel ? panel.offsetHeight + 21 : 0);
+
+  const blockW = Math.max(node.offsetWidth, panel ? panel.offsetWidth : 0);
+  // 面板可能已经被上一次量测加了高度上限，这时 offsetHeight 是截断后的值，
+  // 用 scrollHeight 取内容真实高度，才不会越量越矮、上限再也放不回去
+  const panelH = panel ? Math.max(panel.scrollHeight + 2, panel.offsetHeight) : 0;
+  const blockH = node.offsetHeight + PANEL_GAP + panelH;
+
   const availW = stage.clientWidth - STAGE_PADDING * 2;
-  const availH = stage.clientHeight - STAGE_PADDING * 2;
-  if (availW <= 0 || availH <= 0 || !width || !height) return;
-  stageScale.value = Math.min(1, availW / width, availH / height);
-  // 缩放后往往还剩下竖向空间（宽度先撑满），贴着顶会显得上重下空，按剩余空间居中
-  const spare = stage.clientHeight - height * stageScale.value;
-  stageTop.value = Math.max(STAGE_TITLE_ROOM, spare / 2);
+  // 上面要留标题、下面要留白，两边都减掉，否则内容会从底部顶出去
+  const availH = stage.clientHeight - STAGE_TITLE_ROOM - STAGE_PADDING;
+  if (availW <= 0 || availH <= 0 || !blockW || !blockH) return;
+
+  // 宽度是硬约束（左右不能被切），高度只允许缩到可读下限
+  const scale = Math.min(1, availW / blockW, Math.max(STAGE_MIN_SCALE, availH / blockH));
+  stageScale.value = scale;
+
+  // 缩到底还是放不下（字段太多）：给参数面板一个高度上限让它内部滚动，
+  // 节点本体保持可读大小，不会被一路缩成看不清的小字
+  const panelRoom = Math.max(120, availH / scale - node.offsetHeight - PANEL_GAP);
+  panelMax.value = panelH > panelRoom ? Math.floor(panelRoom) : 0;
+
+  // 竖向居中：用最终生效的高度（可能已被上限截断）算剩余空间
+  const finalH = node.offsetHeight + PANEL_GAP + Math.min(panelH, panelRoom);
+  stageTop.value = Math.max(STAGE_TITLE_ROOM, (stage.clientHeight - finalH * scale) / 2);
 }
 
 let stageObserver = null;
@@ -675,7 +699,12 @@ let measureFrame = 0;
 
 function scheduleMeasure() {
   cancelAnimationFrame(measureFrame);
-  measureFrame = requestAnimationFrame(measureStage);
+  measureFrame = requestAnimationFrame(() => {
+    measureStage();
+    // 面板高度是「节点 + 参数列表」拼出来的，字段增删后要等下一帧才彻底稳定。
+    // 再补量一次，免得第一帧量到旧高度之后就一直停在错的缩放比上
+    measureFrame = requestAnimationFrame(measureStage);
+  });
 }
 
 function setupStageObserver() {
@@ -701,14 +730,16 @@ watch(
   { immediate: true }
 );
 
-// 工作流或字段变了，节点内容高度会变，重新量一次
+// 面板内容就是 previewFields 渲染出来的：字段增删、改类型、改显示名都会动到它，
+// 高度跟着变，所以直接盯着它重量。只看 fields.length 会漏掉「只改类型」这类改动
 watch(
-  () => [currentName.value, fields.length],
-  async () => {
-    await nextTick();
+  previewFields,
+  () => {
     setupStageObserver();
     scheduleMeasure();
-  }
+  },
+  // post：等这一轮渲染落地再量。pre 阶段量到的往往还是改动前的高度
+  { flush: "post" }
 );
 
 onBeforeUnmount(() => {
