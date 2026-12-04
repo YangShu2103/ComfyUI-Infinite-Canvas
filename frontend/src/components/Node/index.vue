@@ -4,6 +4,7 @@
     :class="{
       'is-connect-hot': connectHot,
       'is-connecting': connecting,
+      'is-preview': preview,
     }"
     :style="{ width: `${nodeW}px`, height: `${nodeH}px` }"
     @mousedown="onRootMouseDown"
@@ -20,6 +21,7 @@
     />
 
     <Handle
+      v-if="!preview"
       type="target"
       :position="Position.Left"
       class="node-port"
@@ -30,6 +32,7 @@
 
     <!-- 节点上方扇形操作：悬停 / 选中时出现 -->
     <NodeActions
+      v-if="!preview"
       ref="actionsRef"
       :visible="actionsVisible"
       :node-id="id"
@@ -330,9 +333,9 @@
         @mouseleave="leaveHover"
         @focusout="onPanelFocusOut"
       >
-        <!-- 悬浮工作流列表：鼠标移入面板时从面板向左弹出，移出时向右回收 -->
-        <div
-          v-if="workflowNames.length"
+    <!-- 悬浮工作流列表：鼠标移入面板时从面板向左弹出，移出时向右回收 -->
+    <div
+      v-if="!preview && workflowNames.length"
           ref="workflowListEl"
           class="panel-workflows"
           :class="{ 'is-open': panelHover }"
@@ -402,7 +405,7 @@
               <span v-if="entry.group === 'input'" class="strip-flag" title="上游媒体" />
               <!-- 自身素材右上角删除按钮；上游素材只读，不提供删除 -->
               <button
-                v-if="entry.group === 'own'"
+                v-if="entry.group === 'own' && !preview"
                 class="strip-delete"
                 type="button"
                 title="删除这张素材"
@@ -680,6 +683,7 @@
       </div>
     </Transition>
     <Handle
+      v-if="!preview"
       type="source"
       :position="Position.Right"
       class="node-port"
@@ -751,6 +755,11 @@ const props = defineProps({
   id: { type: String, required: true },
   data: { type: Object, required: true },
   selected: { type: Boolean, default: false },
+  // 预览模式：工作流配置里右侧那块「节点在画布上的样子」。
+  // 只保留节点本体和参数面板，去掉画布专用的操作入口（扇形按钮 / 删除 / 缩放抓手 / 工作流列表）
+  preview: { type: Boolean, default: false },
+  // 字段定义由外部直接给（工作流配置里还没保存的内存数据），传了就不再走接口
+  fieldsOverride: { type: Array, default: null },
 });
 
 const flow = useVueFlow("demo");
@@ -760,11 +769,12 @@ const actionHover = ref(false);
 let actionTimer = null;
 
 // Shift 框选出来的节点只高亮：参数面板和上方操作条都不展开（框选一次会选中一片节点）；
-// 点一下框选里的某个节点，App 会把它从集合里移除，面板/操作条随之展开
+// 点一下框选里的某个节点，App 会把它从集合里移除，面板/操作条随之展开。
+// 预览模式下没有画布选中态，参数面板常驻展开
 const panelOpen = computed(
-  () => props.selected && !graph?.boxSelectedIds?.has(props.id)
+  () => props.preview || (props.selected && !graph?.boxSelectedIds?.has(props.id))
 );
-const actionsVisible = computed(() => actionHover.value || panelOpen.value);
+const actionsVisible = computed(() => !props.preview && (actionHover.value || panelOpen.value));
 
 function enterActions() {
   clearTimeout(actionTimer);
@@ -853,6 +863,7 @@ function stopGhostDrag() {
 }
 
 function onRootMouseDown(event) {
+  if (props.preview) return;
   if (!event.altKey || event.button !== 0) return;
   // 拦掉 Vue Flow 的拖拽，原节点保持不动
   event.preventDefault();
@@ -1266,6 +1277,8 @@ function onEmptyClick(event) {
 }
 
 function pickFiles() {
+  // 预览模式只展示外观，不接管上传：素材由画布上的节点自己管理
+  if (props.preview) return;
   if (!fileInput.value) return;
   // 重置后才能再次选中同一个文件
   fileInput.value.value = "";
@@ -1545,8 +1558,19 @@ async function fetchFields(name) {
 }
 
 async function loadFields() {
+  // 预览模式：字段来自外部传入的内存数据，接口里还是保存前的旧配置，别去拉
+  if (props.fieldsOverride) return;
   fields.value = await fetchFields(props.data.workflow);
 }
+
+// 外部字段变化（工作流配置里勾选 / 改类型 / 改标签）立刻反映到面板上
+watch(
+  () => props.fieldsOverride,
+  (list) => {
+    if (list) fields.value = list;
+  },
+  { immediate: true }
+);
 
 // 参数值存在节点自己的 data.params 里，没填过就落回工作流里的默认值
 function valueOf(field) {
@@ -2063,7 +2087,9 @@ async function run() {
   // 预处理派发的分镜节点：分镜素材是上游素材，产物回填到它自己，
   // 所以永远原地重跑，不再派生新节点
   const inPlace = !!props.data.fromPreprocess;
-  const targetId = !inPlace && ownMedia.value.length ? graph.spawnChildNode(props.id) : props.id;
+  // 预览模式没有画布，产物一律回填到这一个节点上
+  const targetId =
+    !props.preview && !inPlace && ownMedia.value.length ? graph.spawnChildNode(props.id) : props.id;
   const spawnedChild = targetId !== props.id;
 
   try {
@@ -2133,8 +2159,8 @@ async function run() {
       }
     }
 
-    // 等待期间节点可能被删掉，这种情况就不再提交
-    if (!flow.nodes.value.some((node) => node.id === targetId)) {
+    // 等待期间节点可能被删掉，这种情况就不再提交（预览模式没有画布节点表，跳过这个校验）
+    if (!props.preview && !flow.nodes.value.some((node) => node.id === targetId)) {
       return;
     }
 
@@ -2174,6 +2200,31 @@ async function run() {
 /* 选中态由 Vue Flow 挂在外部节点容器上，作用到最后一级 .demo-node */
 .vue-flow__node.selected .demo-node {
   border-color: var(--c-accent);
+}
+
+/* 预览模式（工作流配置右侧）：不挂 Handle，用伪元素补出左右两个半圆端口，
+   外观和画布上一致，但不参与连线 */
+.demo-node.is-preview::before,
+.demo-node.is-preview::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
+  border-radius: 50%;
+  background: var(--c-accent);
+  pointer-events: none;
+}
+
+.demo-node.is-preview::before {
+  left: -10px;
+  clip-path: inset(0 50% 0 0);
+}
+
+.demo-node.is-preview::after {
+  right: -10px;
+  clip-path: inset(0 0 0 50%);
 }
 
 /* 预处理派发的节点：左上角任务徽标，整体落在节点外框之上，避免遮挡素材 */

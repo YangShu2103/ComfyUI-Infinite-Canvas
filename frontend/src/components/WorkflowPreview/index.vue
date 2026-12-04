@@ -1,5 +1,5 @@
 <template>
-  <div class="wf-preview">
+  <div ref="rootEl" class="wf-preview">
     <div class="wf-tools">
       <button type="button" title="缩小" @click="zoomTo(currentZoom - 0.2)">−</button>
       <span class="wf-zoom">{{ Math.round(currentZoom * 100) }}%</span>
@@ -19,6 +19,7 @@
       :elements-selectable="false"
       :zoom-on-double-click="false"
       :fit-view-on-init="true"
+      @nodes-initialized="scheduleFit"
       @node-click="onNodeClick"
     >
       <Background :pattern-color="canvasGridColor" :gap="18" />
@@ -30,7 +31,7 @@
 </template>
 
 <script setup>
-import { computed, markRaw, nextTick, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
 import PreviewNode from "./PreviewNode.vue";
@@ -159,24 +160,60 @@ function zoomTo(level) {
   flow.zoomTo(Math.min(Math.max(level, 0.2), 2), { duration: 180 });
 }
 
+const rootEl = ref(null);
+
 function fit() {
+  const el = rootEl.value;
+  // 容器还没有尺寸时 fitView 会算出一个离谱的包围盒，画面直接缩到看不见
+  if (!el || !el.clientWidth || !el.clientHeight) return false;
+  if (!nodes.value.length) return false;
   // 图很小时不放大过头，保持可读
-  flow.fitView({ padding: 0.1, maxZoom: 1, duration: 250 });
+  flow.fitView({ padding: 0.12, maxZoom: 1, duration: 0 });
+  return true;
+}
+
+// 只在「需要对齐」时自动 fit：首次拿到尺寸、或切换了工作流。
+// 用户自己缩放过之后再触发 resize 不会把视图拉回去
+let needFit = true;
+let fitFrame = 0;
+
+function scheduleFit() {
+  if (!needFit) return;
+  cancelAnimationFrame(fitFrame);
+  fitFrame = requestAnimationFrame(() => {
+    if (fit()) needFit = false;
+  });
 }
 
 watch(
   () => props.workflow,
   async () => {
+    needFit = true;
     await nextTick();
-    if (nodes.value.length) fit();
+    scheduleFit();
   }
 );
+
+let observer = null;
+onMounted(() => {
+  if (!rootEl.value) return;
+  observer = new ResizeObserver(scheduleFit);
+  observer.observe(rootEl.value);
+  scheduleFit();
+});
+
+onBeforeUnmount(() => {
+  cancelAnimationFrame(fitFrame);
+  if (observer) observer.disconnect();
+});
 </script>
 
 <style scoped>
 .wf-preview {
   position: relative;
+  /* 中间这块是主操作区，吃掉右侧舞台之外的全部剩余宽度 */
   flex: 1 1 auto;
+  min-width: 240px;
   min-height: 0;
   border: 1px solid var(--c-line);
   border-radius: 12px;

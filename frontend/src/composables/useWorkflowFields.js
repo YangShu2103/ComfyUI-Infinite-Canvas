@@ -24,6 +24,12 @@ window.addEventListener("infinite-canvas:workflows-changed", () => {
   invalidateWorkflowFields();
 });
 
+// 字段的稳定标识：节点 id + 参数名。节点面板拿它当 v-for 的 key、
+// 也用它区分「提示词框」和「其余参数」，任何来源的字段都必须先过这一步
+export function withFieldIds(list) {
+  return (list || []).map((field) => ({ ...field, id: `${field.nodeId}.${field.key}` }));
+}
+
 async function requestFields(name) {
   const gen = generation;
   try {
@@ -31,10 +37,7 @@ async function requestFields(name) {
       `/infinite_canvas/api/workflows/${encodeURIComponent(name)}/fields`
     );
     const data = await response.json();
-    const fields = (data.fields || []).map((field) => ({
-      ...field,
-      id: `${field.nodeId}.${field.key}`,
-    }));
+    const fields = withFieldIds(data.fields);
     // 请求期间配置又被改了：这份结果已经过期，别写回缓存
     if (gen === generation) cache.set(name, fields);
     return fields;

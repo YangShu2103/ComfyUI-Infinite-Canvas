@@ -67,6 +67,7 @@
             <div class="wf-name">{{ currentName || "未选择工作流" }}</div>
             <div v-if="currentName" class="wf-sub">
               {{ nodeCount }} 个节点 · 已暴露 {{ fields.length }} 个字段
+              <span v-if="fieldsDirty" class="wf-sub-dirty">· 未保存</span>
             </div>
           </div>
           <div class="wf-actions">
@@ -84,18 +85,40 @@
             </button>
           </div>
         </header>
-        <WorkflowPreview :workflow="currentWorkflow" :fields="fields" @inspect="openNodeFields" />
+        <div class="wf-body">
+          <WorkflowPreview :workflow="currentWorkflow" :fields="fields" @inspect="openNodeFields" />
 
-        <NodeFields
-          :visible="!!inspecting"
-          :node-id="inspecting"
-          :node-type="inspectNode?.class_type || ''"
-          :node="inspectNode"
-          :fields="inspectFields"
-          :title="inspectNode?.title || ''"
-          @close="inspecting = ''"
-          @change="applyNodeFields"
-        />
+          <!-- 右侧就是这个工作流落到画布上之后节点的真实样子：
+               预览区 + 参数面板 + 运行按钮，直接可以改参数、点运行试跑 -->
+          <div ref="stageEl" class="wf-stage">
+            <div v-if="!currentWorkflow" class="wf-stage-empty">选择左侧工作流查看节点预览</div>
+            <div
+              v-else-if="previewData"
+              ref="stageInnerEl"
+              class="wf-stage-inner"
+              :style="{ '--stage-scale': stageScale, '--stage-top': `${stageTop}px` }"
+            >
+              <Node
+                preview
+                :id="previewNodeId"
+                :data="previewData"
+                :selected="true"
+                :fields-override="previewFields"
+              />
+            </div>
+          </div>
+
+          <NodeFields
+            :visible="!!inspecting"
+            :node-id="inspecting"
+            :node-type="inspectNode?.class_type || ''"
+            :node="inspectNode"
+            :fields="inspectFields"
+            :title="inspectNode?.title || ''"
+            @close="closeNodeFields"
+            @change="applyNodeFields"
+          />
+        </div>
       </section>
     </div>
   </FloatingWindow>
@@ -106,11 +129,13 @@ export const meta = { key: "workflow", title: "工作流配置", order: 2 };
 </script>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
 import FloatingWindow from "../FloatingWindow/index.vue";
 import WorkflowPreview from "../WorkflowPreview/index.vue";
 import NodeFields from "../WorkflowPreview/NodeFields.vue";
+import Node from "../Node/index.vue";
 import { closeDialog, isDialogOpen } from "../../stores/dialogs.js";
+import { withFieldIds } from "../../composables/useWorkflowFields.js";
 
 const key = "workflow";
 const title = "工作流配置";
@@ -139,7 +164,32 @@ let messageTimer = 0;
 // 当前工作流暴露给画布的字段（保存到 <工作流名>.fields.json）
 const fields = ref([]);
 const fieldsDirty = ref(false);
+// 字段细节弹窗（改类型 / 选项 / 取值范围）打开的是哪个节点
 const inspecting = ref("");
+
+// ---------------- 右侧节点预览 ----------------
+// 直接复用画布上的 Node 组件，喂一份独立的 data：
+// 参数写进 data.params、产物写进 data.media，和画布节点完全同一套结构
+const previewNodeId = "wf-preview";
+const previewData = ref(null);
+const stageEl = ref(null);
+const stageInnerEl = ref(null);
+const stageScale = ref(1);
+const stageTop = ref(30);
+
+// 预览节点直接用内存里的字段，不再等保存：勾选 / 改类型 / 改标签都是即时的。
+// 子弹窗回传的字段没有 default，这里按工作流的字面量补上，面板才有初始值；
+// id 也必须补齐——节点面板靠它做 key 和「提示词框」的判定
+const previewFields = computed(() => {
+  const workflow = currentWorkflow.value;
+  if (!workflow) return [];
+  const list = fields.value.map((field) => {
+    if (field.default !== undefined) return field;
+    const inputs = (workflow[field.nodeId] || {}).inputs || {};
+    return { ...field, default: inputs[field.key] };
+  });
+  return withFieldIds(list);
+});
 
 const nodeCount = computed(() =>
   currentWorkflow.value ? Object.keys(currentWorkflow.value).length : 0
@@ -284,10 +334,28 @@ async function selectWorkflow(name) {
     currentName.value = data.name;
     currentWorkflow.value = data.workflow;
     inspecting.value = "";
+    resetPreview();
     await loadFields(name);
   } catch (err) {
     notify(err.message, true);
   }
+}
+
+// 每个工作流一份独立的节点数据：参数、产物都挂在它身上，切换工作流就重置
+function resetPreview() {
+  clearRunTimers();
+  for (const key of Object.keys(runStates)) delete runStates[key];
+  previewData.value = currentName.value
+    ? {
+        workflow: currentName.value,
+        label: currentName.value,
+        title: currentName.value,
+        params: {},
+        media: [],
+        textHeights: {},
+      }
+    : null;
+  measureStage();
 }
 
 async function loadFields(name) {
@@ -300,18 +368,23 @@ async function loadFields(name) {
   fieldsDirty.value = false;
 }
 
-// 点击预览里的节点：打开该节点的字段配置
-function openNodeFields(nodeId) {
-  if (!currentWorkflow.value?.[nodeId]) return;
-  inspecting.value = String(nodeId);
-}
-
-// 子弹窗每次改动都回传该节点的完整字段表，这里替换掉旧的那一部分
+// 子弹窗每次改动都回传该节点的完整字段表，这里替换掉旧的那一部分。
+// 只改内存，不落盘：统一由顶部「保存配置」写回去，关弹窗不会偷偷保存
 function applyNodeFields(list) {
   const nodeId = inspecting.value;
   const others = fields.value.filter((field) => String(field.nodeId) !== nodeId);
   fields.value = [...others, ...list];
   fieldsDirty.value = true;
+}
+
+function closeNodeFields() {
+  inspecting.value = "";
+}
+
+// 点击图形预览里的节点：打开该节点的字段配置
+function openNodeFields(nodeId) {
+  if (!currentWorkflow.value?.[nodeId]) return;
+  inspecting.value = String(nodeId);
 }
 
 async function saveFields() {
@@ -334,8 +407,8 @@ async function saveFields() {
 
 function isApiWorkflow(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-  const values = Object.values(data);
-  return values.length > 0 && values.every((item) => item && typeof item === "object" && item.class_type);
+  const nodes = Object.values(data);
+  return nodes.length > 0 && nodes.every((item) => item && typeof item === "object" && item.class_type);
 }
 
 function pickFile() {
@@ -381,6 +454,7 @@ async function removeWorkflow() {
     fields.value = [];
     fieldsDirty.value = false;
     inspecting.value = "";
+    resetPreview();
     await loadWorkflows(true);
     notify("已删除");
   } catch (err) {
@@ -388,17 +462,261 @@ async function removeWorkflow() {
   }
 }
 
+// ---------------- 预览节点的画布适配层 ----------------
+// Node 组件本来长在画布上，靠 inject("canvasGraph") 拿运行 / 连线 / 删除等能力。
+// 这里给它一份最小实现：只接通「提交 + 轮询 + 产物回填」，其余全是空操作，
+// 这样节点上的运行按钮就是原生的那一个，不需要另造一套交互
+const runStates = reactive({});
+const runTimers = new Map();
+
+function clearRunTimers() {
+  for (const timer of runTimers.values()) clearTimeout(timer);
+  runTimers.clear();
+}
+
+function viewUrlOf(ref, version = "") {
+  const params = new URLSearchParams({
+    filename: ref.filename || "",
+    subfolder: ref.subfolder || "",
+    type: ref.type || "output",
+  });
+  if (version) params.set("v", String(version));
+  return `/view?${params.toString()}`;
+}
+
+function thumbUrlOf(ref, size = 640, version = "") {
+  const params = new URLSearchParams({
+    filename: ref.filename || "",
+    subfolder: ref.subfolder || "",
+    type: ref.type || "output",
+    size: String(size),
+    tv: "2",
+  });
+  if (version) params.set("v", String(version));
+  return `/infinite_canvas/api/library/thumb?${params.toString()}`;
+}
+
+function kindOf(filename) {
+  if (/\.(mp4|webm|mov|mkv|avi)$/i.test(filename || "")) return "video";
+  if (/\.(mp3|wav|flac|ogg|m4a|aac)$/i.test(filename || "")) return "audio";
+  return "image";
+}
+
+// 后端产物引用 -> 画布节点的媒体项（和 useGraph 里的结构保持一致）
+function itemsFromRefs(refs) {
+  return (refs || [])
+    .filter((ref) => ref && ref.filename)
+    .map((ref) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const normalized = {
+        filename: ref.filename,
+        subfolder: ref.subfolder || "",
+        type: ref.type || "output",
+      };
+      return {
+        id,
+        name: ref.name || ref.filename,
+        kind: ref.kind || kindOf(ref.filename),
+        ref: normalized,
+        url: viewUrlOf(normalized, id),
+        thumbUrl: thumbUrlOf(normalized, 640, id),
+      };
+    });
+}
+
+function submitExecution(payload) {
+  return request("/execute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).then((data) => ({
+    promptId: data.prompt_id,
+    previewNodes: (data.preview_nodes || []).map(String),
+  }));
+}
+
+function trackPrompt(nodeId, promptId) {
+  runStates[nodeId] = {
+    status: "queued",
+    error: "",
+    position: 0,
+    promptId,
+    startedAt: Date.now(),
+    previewNodes: [],
+  };
+
+  const settle = (status, error, data) => {
+    runTimers.delete(promptId);
+    const target = previewData.value;
+    if (status === "done" && target) {
+      const images = itemsFromRefs(data && data.images);
+      if (images.length) target.media = [...images, ...(target.media || [])];
+      const texts = (data && data.texts) || [];
+      if (!images.length && texts.length) {
+        // 文本类工作流：和画布一样把节点显示成文本结果
+        target.textResult = texts.join("\n\n");
+        target.taskLabel = "文本结果";
+        target.fromPreprocess = true;
+      }
+      delete runStates[nodeId];
+      return;
+    }
+    runStates[nodeId] = { status: "error", error: error || "运行失败" };
+    runTimers.set(
+      promptId,
+      setTimeout(() => {
+        runTimers.delete(promptId);
+        if (runStates[nodeId]?.status === "error") delete runStates[nodeId];
+      }, 5000)
+    );
+  };
+
+  const tick = async () => {
+    if (!runStates[nodeId]) return;
+    let data = null;
+    try {
+      data = await request(`/prompts/${encodeURIComponent(promptId)}`);
+    } catch (err) {
+      // 轮询偶发失败不终止：接口本身会等 6 秒才返回 running
+    }
+    if (!runStates[nodeId]) return;
+    if (!data) {
+      runTimers.set(promptId, setTimeout(tick, 2000));
+      return;
+    }
+    if (data.status === "error") {
+      settle("error", data.error);
+      return;
+    }
+    if (data.status !== "done") {
+      const state = runStates[nodeId];
+      state.status = data.status === "queued" ? "queued" : "running";
+      state.position = Number(data.position) || 0;
+      runTimers.set(promptId, setTimeout(tick, 1500));
+      return;
+    }
+    settle("done", "", data);
+  };
+
+  tick();
+}
+
+async function abortPrompt(nodeId) {
+  const state = runStates[nodeId];
+  if (!state) return;
+  const promptId = state.promptId;
+  delete runStates[nodeId];
+  if (promptId && runTimers.has(promptId)) {
+    clearTimeout(runTimers.get(promptId));
+    runTimers.delete(promptId);
+  }
+  if (!promptId) return;
+  try {
+    await request("/queue/abort", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt_id: promptId }),
+    });
+  } catch (err) {
+    // 任务可能已经结束，取消失败不用打扰用户
+  }
+}
+
+const noop = () => {};
+provide("canvasGraph", {
+  runStates,
+  edges: ref([]),
+  nodes: ref([]),
+  boxSelectedIds: new Set(),
+  visibleNodeIds: null,
+  renameRequest: ref(""),
+  nodeBusy: () => false,
+  submitExecution,
+  trackPrompt,
+  abortPrompt,
+  markWaiting: noop,
+  clearWaiting: noop,
+  markUploading: noop,
+  clearUploading: noop,
+  waitForUploads: () => Promise.resolve(),
+  spawnChildNode: () => null,
+  duplicateNode: noop,
+  renameNode: noop,
+  captureUndo: noop,
+});
+
+// ---------------- 预览舞台缩放 ----------------
+// 节点 454 宽、参数面板 700 宽，舞台放不下就整体等比缩小，保证能一眼看到全貌
+const STAGE_PADDING = 14;
+// 节点标题挂在节点上方（top: -24px），舞台顶部至少要留出它的位置
+const STAGE_TITLE_ROOM = 30;
+
+function measureStage() {
+  const stage = stageEl.value;
+  const inner = stageInnerEl.value;
+  if (!stage || !inner) return;
+  const node = inner.querySelector(".demo-node");
+  const panel = inner.querySelector(".node-panel");
+  if (!node) return;
+  const width = Math.max(node.offsetWidth, panel ? panel.offsetWidth : 0);
+  // 参数面板是绝对定位挂在节点下面的，不参与 offsetHeight，得单独量
+  const height = node.offsetHeight + (panel ? panel.offsetHeight + 21 : 0);
+  const availW = stage.clientWidth - STAGE_PADDING * 2;
+  const availH = stage.clientHeight - STAGE_PADDING * 2;
+  if (availW <= 0 || availH <= 0 || !width || !height) return;
+  stageScale.value = Math.min(1, availW / width, availH / height);
+  // 缩放后往往还剩下竖向空间（宽度先撑满），贴着顶会显得上重下空，按剩余空间居中
+  const spare = stage.clientHeight - height * stageScale.value;
+  stageTop.value = Math.max(STAGE_TITLE_ROOM, spare / 2);
+}
+
+let stageObserver = null;
+let measureFrame = 0;
+
+function scheduleMeasure() {
+  cancelAnimationFrame(measureFrame);
+  measureFrame = requestAnimationFrame(measureStage);
+}
+
+function setupStageObserver() {
+  stageObserver?.disconnect();
+  stageObserver = new ResizeObserver(scheduleMeasure);
+  if (stageEl.value) stageObserver.observe(stageEl.value);
+  const panel = stageInnerEl.value?.querySelector(".node-panel");
+  if (panel) stageObserver.observe(panel);
+}
+
 watch(
   visible,
   (open) => {
-    if (!open) return;
+    if (!open) {
+      // 关掉对话框就不再轮询，避免在后台一直打接口
+      clearRunTimers();
+      for (const key of Object.keys(runStates)) delete runStates[key];
+      return;
+    }
     if (showAddress) loadSettings();
     loadWorkflows();
   },
   { immediate: true }
 );
 
-onBeforeUnmount(() => clearTimeout(messageTimer));
+// 工作流或字段变了，节点内容高度会变，重新量一次
+watch(
+  () => [currentName.value, fields.length],
+  async () => {
+    await nextTick();
+    setupStageObserver();
+    scheduleMeasure();
+  }
+);
+
+onBeforeUnmount(() => {
+  clearTimeout(messageTimer);
+  clearRunTimers();
+  stageObserver?.disconnect();
+  cancelAnimationFrame(measureFrame);
+});
 
 function close() {
   closeDialog(key);
@@ -617,6 +935,52 @@ function close() {
   min-height: 0;
 }
 
+/* 图形预览 + 节点舞台并排：左边看结构，右边就是节点落到画布上的样子 */
+.wf-body {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* 节点舞台：模拟画布底纹，节点和参数面板整体等比缩放后居中。
+   中间图形预览才是主操作区，这里只占一条窄栏做「看效果 + 试跑」 */
+.wf-stage {
+  position: relative;
+  flex: 0 0 clamp(360px, 42%, 480px);
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--c-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background-color: var(--c-bg);
+  background-image: radial-gradient(var(--c-canvas-grid) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.wf-stage-inner {
+  position: absolute;
+  /* 竖直位置由脚本按「缩放后剩余空间」算，标题的位置也就一并留出来了 */
+  top: var(--stage-top, 30px);
+  left: 50%;
+  width: 700px;
+  /* 参数面板是「居中挂在节点下方」的，节点必须居中，否则面板会被舞台左边切掉 */
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  transform: translateX(-50%) scale(var(--stage-scale, 1));
+  transform-origin: top center;
+}
+
+.wf-stage-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--c-muted);
+}
+
 .wf-head {
   flex: 0 0 auto;
   display: flex;
@@ -632,7 +996,6 @@ function close() {
 .wf-head-info {
   min-width: 0;
 }
-
 .wf-name {
   font-size: 13px;
   font-weight: 600;
@@ -645,6 +1008,11 @@ function close() {
   margin-top: 2px;
   font-size: 11px;
   color: var(--c-muted);
+}
+
+/* 有改动没落盘时跟在字段数后面，和右侧「保存配置」按钮的亮起状态呼应 */
+.wf-sub-dirty {
+  color: var(--c-accent);
 }
 
 .wf-actions {
