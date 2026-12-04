@@ -57,8 +57,6 @@
           <button class="wf-upload" type="button" @click="pickFile">上传工作流</button>
           <input ref="fileInput" type="file" accept=".json,application/json" multiple hidden @change="onFiles" />
         </section>
-
-        <div v-if="message" class="wf-msg" :class="{ 'is-error': messageError }">{{ message }}</div>
       </aside>
 
       <section class="wf-right">
@@ -86,11 +84,48 @@
           </div>
         </header>
         <div class="wf-body">
-          <WorkflowPreview :workflow="currentWorkflow" :fields="fields" @inspect="openNodeFields" />
+          <!-- 中间这栏单独包一层：参数配置弹窗的遮罩只盖住这一块，
+               右边的节点预览始终露着——点参数名配字段时还能对着预览看 -->
+          <div class="wf-mid">
+            <WorkflowPreview
+              :workflow="currentWorkflow"
+              :fields="fields"
+              :focus="focusRequest"
+              @inspect="openNodeFields"
+            />
+
+            <NodeFields
+              :visible="!!inspecting"
+              :node-id="inspecting"
+              :node-type="inspectNode?.class_type || ''"
+              :node="inspectNode"
+              :fields="inspectFields"
+              :primary="primaryField"
+              :title="inspectNode?.title || ''"
+              @close="closeNodeFields"
+              @change="applyNodeFields"
+            />
+          </div>
 
           <!-- 右侧就是这个工作流落到画布上之后节点的真实样子：
                预览区 + 参数面板 + 运行按钮，直接可以改参数、点运行试跑 -->
           <div ref="stageEl" class="wf-stage">
+            <!-- 舞台顶栏：左边这栏的标题，后面跟拖动提示。常驻显示，不按
+                 「有没有可拖的参数」来算——这块面板一直都在，忽隐忽现反而像出了问题 -->
+            <div class="wf-stage-hint">
+              <span class="wf-stage-title">节点预览</span>
+              <span class="wf-stage-tip">
+                <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
+                  <circle cx="3" cy="2.5" r="0.9" fill="currentColor" />
+                  <circle cx="7" cy="2.5" r="0.9" fill="currentColor" />
+                  <circle cx="3" cy="5" r="0.9" fill="currentColor" />
+                  <circle cx="7" cy="5" r="0.9" fill="currentColor" />
+                  <circle cx="3" cy="7.5" r="0.9" fill="currentColor" />
+                  <circle cx="7" cy="7.5" r="0.9" fill="currentColor" />
+                </svg>
+                <span>拖动参数名可调整顺序</span>
+              </span>
+            </div>
             <div v-if="!currentWorkflow" class="wf-stage-empty">选择左侧工作流查看节点预览</div>
             <div
               v-else-if="previewData"
@@ -108,20 +143,11 @@
                 :data="previewData"
                 :selected="true"
                 :fields-override="previewFields"
+                @reorder-fields="applyFieldOrder"
+                @focus-node="focusNode"
               />
             </div>
           </div>
-
-          <NodeFields
-            :visible="!!inspecting"
-            :node-id="inspecting"
-            :node-type="inspectNode?.class_type || ''"
-            :node="inspectNode"
-            :fields="inspectFields"
-            :title="inspectNode?.title || ''"
-            @close="closeNodeFields"
-            @change="applyNodeFields"
-          />
         </div>
       </section>
     </div>
@@ -140,6 +166,9 @@ import NodeFields from "../WorkflowPreview/NodeFields.vue";
 import Node from "../Node/index.vue";
 import { closeDialog, isDialogOpen } from "../../stores/dialogs.js";
 import { withFieldIds } from "../../composables/useWorkflowFields.js";
+import { isTextType } from "../../utils/fieldType.js";
+import { toast } from "../../composables/useToast.js";
+import { autoFieldsOf } from "../../utils/autoFields.js";
 
 const key = "workflow";
 const title = "工作流配置";
@@ -161,9 +190,6 @@ const fileInput = ref(null);
 const dragIndex = ref(-1);
 const dropIndex = ref(-1);
 
-const message = ref("");
-const messageError = ref(false);
-let messageTimer = 0;
 
 // 当前工作流暴露给画布的字段（保存到 <工作流名>.fields.json）
 const fields = ref([]);
@@ -201,6 +227,15 @@ const nodeCount = computed(() =>
   currentWorkflow.value ? Object.keys(currentWorkflow.value).length : 0
 );
 
+// 整个工作流当前实际生效的主提示词：显式标记优先，没标时退回第一个文本字段。
+// 字段弹窗靠它标出「现在是谁」，否则第二个勾选看起来成功了、其实被静默覆盖
+const primaryField = computed(
+  () =>
+    fields.value.find((field) => field.primary) ||
+    fields.value.find((field) => isTextType(field.type)) ||
+    null
+);
+
 const inspectNode = computed(() => {
   const node = currentWorkflow.value?.[inspecting.value];
   if (!node) return null;
@@ -213,15 +248,6 @@ const inspectNode = computed(() => {
 const inspectFields = computed(() =>
   fields.value.filter((field) => String(field.nodeId) === inspecting.value)
 );
-
-function notify(text, isError = false) {
-  message.value = text;
-  messageError.value = isError;
-  clearTimeout(messageTimer);
-  messageTimer = setTimeout(() => {
-    message.value = "";
-  }, 2500);
-}
 
 async function request(path, options) {
   const response = await fetch(`${API}${path}`, options);
@@ -244,7 +270,7 @@ async function loadSettings() {
     const data = await request("/settings");
     address.value = data.comfy_address || "";
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   }
 }
 
@@ -257,9 +283,9 @@ async function saveAddress() {
       body: JSON.stringify({ comfy_address: address.value.trim() }),
     });
     address.value = data.comfy_address || "";
-    notify("地址已保存");
+    toast("地址已保存");
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   } finally {
     savingAddress.value = false;
   }
@@ -282,7 +308,7 @@ async function loadWorkflows(notifyChange = false) {
       window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
     }
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   }
 }
 
@@ -320,11 +346,11 @@ async function onDrop(event, index) {
       body: JSON.stringify({ names: list.map((item) => item.name) }),
     });
     if (data.workflows) workflows.value = data.workflows;
-    notify("顺序已保存");
+    toast("顺序已保存");
     // 通知画布：新节点默认工作流跟着变
     window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
     await loadWorkflows(true);
   }
 }
@@ -340,10 +366,12 @@ async function selectWorkflow(name) {
     currentName.value = data.name;
     currentWorkflow.value = data.workflow;
     inspecting.value = "";
+    // 换了工作流，上一次的定位请求作废
+    focusRequest.value = null;
     resetPreview();
     await loadFields(name);
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   }
 }
 
@@ -364,23 +392,118 @@ function resetPreview() {
   measureStage();
 }
 
+// 没显式标主提示词时，把当前实际生效的那个（第一个文本字段）标上。
+// 不这么做的话，弹窗里会出现「框没勾、却写着当前生效」的模糊状态
+function withPrimaryDefault(list) {
+  if (list.some((field) => field.primary)) return list;
+  const first = list.find((field) => isTextType(field.type));
+  if (!first) return list;
+  return list.map((field) => (field === first ? { ...field, primary: true } : field));
+}
+
 async function loadFields(name) {
   try {
     const data = await request(`/workflows/${encodeURIComponent(name)}/fields`);
-    fields.value = data.fields || [];
+    fields.value = withPrimaryDefault(data.fields || []);
   } catch (err) {
     fields.value = [];
   }
   fieldsDirty.value = false;
 }
 
-// 子弹窗每次改动都回传该节点的完整字段表，这里替换掉旧的那一部分。
-// 只改内存，不落盘：统一由顶部「保存配置」写回去，关弹窗不会偷偷保存
+// 子弹窗每次改动都回传该节点的完整字段表。这里做「逐字段原位替换」：
+// 保留下来的字段待在原来的位置，新启用的接在该节点最后一个字段后面。
+// 不能整体拼到数组末尾——那会把右侧拖好的顺序整个打乱
 function applyNodeFields(list) {
   const nodeId = inspecting.value;
-  const others = fields.value.filter((field) => String(field.nodeId) !== nodeId);
-  fields.value = [...others, ...list];
+  const keyOf = (field) => `${field.nodeId}.${field.key}`;
+  const fresh = new Map(list.map((field) => [keyOf(field), field]));
+  const next = [];
+  let lastSlot = -1;
+  for (const field of fields.value) {
+    if (String(field.nodeId) !== nodeId) {
+      next.push(field);
+      continue;
+    }
+    const replacement = fresh.get(keyOf(field));
+    if (!replacement) continue; // 弹窗里取消勾选的字段直接丢掉
+    fresh.delete(keyOf(field));
+    next.push(replacement);
+    lastSlot = next.length - 1;
+  }
+  if (fresh.size) {
+    const added = [...fresh.values()];
+    if (lastSlot < 0) next.push(...added);
+    else next.splice(lastSlot + 1, 0, ...added);
+  }
+  // 主提示词全局只能有一个：这次在弹窗里勾了，就把别的节点上的标记摘掉。
+  // 必须从 list（本次弹窗的字段）里找，不能从整个数组找——那样会先命中
+  // 原来那个带 primary 的旧字段，把刚勾上的这个又清掉
+  const before = primaryField.value;
+  const chosen = list.find((field) => field.primary);
+  fields.value = chosen
+    ? next.map((field) =>
+        field === chosen || !field.primary ? field : { ...field, primary: false }
+      )
+    : next;
+  // 真的换人了就说一声：别的节点上的勾是被这里摘掉的，不提示会显得莫名其妙
+  if (
+    chosen &&
+    before &&
+    (String(before.nodeId) !== String(chosen.nodeId) || before.key !== chosen.key)
+  ) {
+    toast(`主提示词已改为「${chosen.label || chosen.key}」（#${chosen.nodeId}）`);
+  }
   fieldsDirty.value = true;
+}
+
+// 预览节点上拖动参数改了顺序：只调整这些字段之间的相对位置，
+// 提示词 / LoRA / 边界框都待在原地（它们本来就被分到各自的分区）
+function applyFieldOrder(keys) {
+  const rank = new Map(keys.map((key, index) => [key, index]));
+  const keyOf = (field) => `${field.nodeId}.${field.key}`;
+  const list = [...fields.value];
+  // 主提示词要在重排前记下来：重排之后再找「第一个文本字段」，
+  // 找到的已经是刚被拖到前面的那个了，等于没钉住
+  const primary =
+    fields.value.find((field) => field.primary) ||
+    fields.value.find((field) => isTextType(field.type));
+  const slots = [];
+  list.forEach((field, index) => {
+    if (rank.has(keyOf(field))) slots.push(index);
+  });
+  if (slots.length < 2) return;
+  const ordered = slots
+    .map((index) => list[index])
+    .sort((a, b) => rank.get(keyOf(a)) - rank.get(keyOf(b)));
+  slots.forEach((index, n) => {
+    list[index] = ordered[n];
+  });
+  // 主提示词不参与排序，钉回数组最前。否则「把第二个文本字段拖到前面」
+  // 会让它变成第一个文本字段，主提示词就跟着换人了
+  if (primary) {
+    const at = list.indexOf(primary);
+    if (at > 0) {
+      list.splice(at, 1);
+      list.unshift(primary);
+    }
+  }
+  fields.value = list;
+  fieldsDirty.value = true;
+}
+
+// 右侧点了参数名：让中间的图形预览把这个节点挪到视野中央并高亮。
+// 带 seq 是为了「同一个参数连点两次」也能重新居中（对象每次都是新的才会触发 watch）
+const focusRequest = ref(null);
+let focusSeq = 0;
+
+function focusNode(nodeId) {
+  if (!nodeId) return;
+  focusSeq += 1;
+  focusRequest.value = { id: String(nodeId), seq: focusSeq };
+  // 点参数名不只是「看它在图里哪」：顺手把这个节点的字段配置打开。
+  // 弹窗现在只盖中间那栏，右边的预览还露着，配完可以直接点下一个参数
+  openNodeFields(nodeId);
 }
 
 function closeNodeFields() {
@@ -403,11 +526,11 @@ async function saveFields() {
     });
     fields.value = data.fields || [];
     fieldsDirty.value = false;
-    notify("配置已保存");
+    toast("配置已保存");
     // 通知画布：字段定义变了，缓存作废、开着的节点面板重新拉一次
     window.dispatchEvent(new CustomEvent("infinite-canvas:workflows-changed"));
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   }
 }
 
@@ -443,9 +566,18 @@ async function onFiles(event) {
       });
       await loadWorkflows(true);
       await selectWorkflow(saved.name);
-      notify(`已保存 ${saved.name}`);
+      // 新导入的工作流没有字段配置，按白名单把常用参数自动启用，省得一个个勾。
+      // 已有配置的（重新导入同名工作流）保持原样，不覆盖用户调好的东西
+      const auto = fields.value.length ? [] : autoFieldsOf(workflow);
+      if (auto.length) {
+        fields.value = auto;
+        await saveFields();
+        toast(`已保存 ${saved.name}，自动启用 ${auto.length} 个常用参数`);
+      } else {
+        toast(`已保存 ${saved.name}`);
+      }
     } catch (err) {
-      notify(err.message, true);
+      toast.error(err.message);
     }
   }
 }
@@ -462,9 +594,9 @@ async function removeWorkflow() {
     inspecting.value = "";
     resetPreview();
     await loadWorkflows(true);
-    notify("已删除");
+    toast("已删除");
   } catch (err) {
-    notify(err.message, true);
+    toast.error(err.message);
   }
 }
 
@@ -656,6 +788,8 @@ provide("canvasGraph", {
 const STAGE_PADDING = 14;
 // 节点标题挂在节点上方（top: -24px），舞台顶部至少要留出它的位置
 const STAGE_TITLE_ROOM = 30;
+// 舞台顶部那条「拖动参数名可调整顺序」的提示条，节点不能钻到它下面
+const STAGE_HINT_ROOM = 28;
 // 参数面板挂在节点下方 21px（Node/index.vue 里 .node-panel 的 top）
 const PANEL_GAP = 21;
 // 缩到这个比例以下字就看不清了。宁可让参数面板内部滚动，也不再继续缩
@@ -676,8 +810,8 @@ function measureStage() {
   const blockH = node.offsetHeight + PANEL_GAP + panelH;
 
   const availW = stage.clientWidth - STAGE_PADDING * 2;
-  // 上面要留标题、下面要留白，两边都减掉，否则内容会从底部顶出去
-  const availH = stage.clientHeight - STAGE_TITLE_ROOM - STAGE_PADDING;
+  // 顶栏常驻，节点不能钻到它下面；下面还要留白，两头都减掉，否则内容会从底部顶出去
+  const availH = stage.clientHeight - STAGE_HINT_ROOM - STAGE_TITLE_ROOM - STAGE_PADDING;
   if (availW <= 0 || availH <= 0 || !blockW || !blockH) return;
 
   // 宽度是硬约束（左右不能被切），高度只允许缩到可读下限
@@ -691,7 +825,10 @@ function measureStage() {
 
   // 竖向居中：用最终生效的高度（可能已被上限截断）算剩余空间
   const finalH = node.offsetHeight + PANEL_GAP + Math.min(panelH, panelRoom);
-  stageTop.value = Math.max(STAGE_TITLE_ROOM, (stage.clientHeight - finalH * scale) / 2);
+  stageTop.value = Math.max(
+    STAGE_HINT_ROOM + STAGE_TITLE_ROOM,
+    (stage.clientHeight - finalH * scale) / 2
+  );
 }
 
 let stageObserver = null;
@@ -743,7 +880,6 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  clearTimeout(messageTimer);
   clearRunTimers();
   stageObserver?.disconnect();
   cancelAnimationFrame(measureFrame);
@@ -942,19 +1078,6 @@ function close() {
   color: var(--c-text);
 }
 
-.wf-msg {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--c-surface-3);
-  font-size: 11px;
-  color: var(--c-muted);
-}
-
-.wf-msg.is-error {
-  background: var(--c-danger-soft);
-  color: var(--c-danger);
-}
-
 /* ---------------- 右栏 ---------------- */
 .wf-right {
   position: relative;
@@ -974,6 +1097,20 @@ function close() {
   min-height: 0;
 }
 
+/* 中间图形预览 + 它的参数配置弹窗。单独成层是为了让弹窗遮罩只覆盖这一栏，
+   不把右边的节点预览一起压黑 */
+.wf-mid {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  /* 跟中间预览面板同一个圆角并裁掉溢出：字段配置弹窗的遮罩铺满这一层，
+     不裁的话四个角会盖出四块直角黑边，把面板的圆角吃掉 */
+  border-radius: 12px;
+  overflow: hidden;
+}
+
 /* 节点舞台：模拟画布底纹，节点和参数面板整体等比缩放后居中。
    中间图形预览才是主操作区，这里只占一条窄栏做「看效果 + 试跑」 */
 .wf-stage {
@@ -987,6 +1124,48 @@ function close() {
   background-color: var(--c-bg);
   background-image: radial-gradient(var(--c-canvas-grid) 1px, transparent 1px);
   background-size: 18px 18px;
+}
+
+/* 舞台顶栏：栏标题 + 拖动提示，一条窄带，跟参数面板分开、不参与缩放 */
+.wf-stage-hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--c-line);
+  background: var(--c-bg);
+  /* 纯提示，不挡下面舞台的任何交互 */
+  pointer-events: none;
+}
+
+.wf-stage-title {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.wf-stage-tip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--c-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wf-stage-tip svg {
+  flex: 0 0 auto;
+  opacity: 0.75;
 }
 
 .wf-stage-inner {

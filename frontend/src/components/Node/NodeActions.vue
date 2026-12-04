@@ -421,8 +421,6 @@
         </div>
       </div>
     </div>
-    <!-- 截帧导出结果提示：全屏预览时也要盖在上面 -->
-    <div v-if="notice" class="asset-notice">{{ notice }}</div>
   </Teleport>
 </template>
 
@@ -435,6 +433,7 @@ import ExpandEditor from "./editors/ExpandEditor.vue";
 import SplitEditor from "./editors/SplitEditor.vue";
 import MergeEditor from "./editors/MergeEditor.vue";
 import { saveBlob } from "../../utils/download";
+import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -465,28 +464,20 @@ const FRAME_ACTIONS = [
 ];
 
 // ------------------------------------------------------------ 视频截帧导出
-// 截出来的帧先上传成素材，再在源节点旁边建一个不连线的新节点，并给一条提示
-const notice = ref("");
-let noticeTimer = 0;
-
-function showNotice(text) {
-  notice.value = text;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => (notice.value = ""), 2600);
-}
+// 截出来的帧先上传成素材，再在源节点旁边建一个不连线的新节点，结果交给全局提示
 
 async function onExportFrame(payload) {
   if (!payload || payload.error || !payload.blob) {
-    showNotice("截帧失败，请重试");
+    toast.error("截帧失败，请重试");
     return;
   }
   try {
     const item = await graph?.uploadAsset?.(payload.blob, payload.name);
     if (!item) throw new Error("upload failed");
     graph?.spawnDetachedNode?.(props.nodeId, [item]);
-    showNotice(`已导出为节点：${payload.name}`);
+    toast(`已导出为节点：${payload.name}`);
   } catch {
-    showNotice("截帧失败，请重试");
+    toast.error("截帧失败，请重试");
   }
 }
 
@@ -1047,21 +1038,6 @@ async function onMerge(blob, filename) {
   align-items: center;
   justify-content: center;
   background: var(--c-backdrop);
-}
-
-/* 截帧结果提示：固定底部居中，层级高于全屏预览 */
-.asset-notice {
-  position: fixed;
-  left: 50%;
-  bottom: 40px;
-  z-index: 2700;
-  transform: translateX(-50%);
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--c-text) 88%, transparent);
-  color: var(--c-surface);
-  font-size: 12px;
-  pointer-events: none;
 }
 
 .asset-panel {

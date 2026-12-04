@@ -154,8 +154,11 @@
       </div>
     </div>
     <div v-else-if="!culled && !showProgress" class="node-empty">
-      <!-- 只有这块虚线区域是上传热区，点节点其他地方只做选中/展开面板 -->
+      <!-- 只有这块虚线区域是上传热区，点节点其他地方只做选中/展开面板。
+           预览节点（工作流配置右侧）不接管上传，所以整块热区都不给：
+           留一个点不动的图标比留空更误导 -->
       <button
+        v-if="!preview"
         class="node-upload"
         type="button"
         title="点击上传图片 / 视频 / 音频"
@@ -173,6 +176,7 @@
           />
         </svg>
         <span>点击上传图片 / 视频 / 音频</span>
+        <!-- 拖入文件是画布那层的处理（useGraph 的 onDrop），预览节点没有这一层 -->
         <span class="node-upload-hint">也可以直接拖入文件</span>
       </button>
     </div>
@@ -491,17 +495,66 @@
           </div>
         </div>
 
-        <!-- 其余字段：自动换行的小控件，顺序为 开关 → 下拉框 → 其他 → 随机数 -->
-        <div v-if="gridFields.length" class="panel-fields">
+        <!-- 其余字段：自动换行的小控件，顺序就是字段定义里的顺序（工作流配置右侧可拖动调整）。
+             落点由容器统一算，不再挂到每个格子上：字段之间的空隙、最后一行右边的空白
+             都不属于任何格子，只给格子挂 drop 的话拖到最后面会直接丢空 -->
+        <div
+          v-if="gridFields.length"
+          ref="fieldsEl"
+          class="panel-fields"
+          :class="{ 'is-drop-end': preview && canDropField && dropIndex >= gridFields.length }"
+          @dragover="preview && onFieldsDragOver($event)"
+          @dragleave="preview && onFieldsDragLeave($event)"
+          @drop="preview && onFieldDrop($event)"
+        >
           <div
-            v-for="field in gridFields"
+            v-for="(field, index) in gridFields"
             :key="field.id"
             class="panel-field"
-            :class="{ 'is-wide': field.type === 'textarea' }"
+            :class="{
+              'is-wide': field.type === 'textarea',
+              'is-dragging': preview && dragFieldId === field.id,
+              'is-drop-target': preview && canDropField && dropIndex === index,
+            }"
           >
-            <label class="panel-field-label" :title="`#${field.nodeId} ${field.key}`">
+            <!-- 标签可以为空：图像列表 / 提示词这类字段本身位置就明确，不需要再加名字 -->
+            <label
+              v-if="field.label"
+              class="panel-field-label"
+              :draggable="preview ? 'true' : 'false'"
+              :title="
+                preview
+                  ? `点击定位节点 · 拖动调整顺序 · #${field.nodeId} ${field.key}`
+                  : `#${field.nodeId} ${field.key}`
+              "
+              @pointerdown="preview && onFieldGripPointerDown()"
+              @click="onFieldLabelClick(field)"
+              @dragstart="preview && onFieldDragStart(field, $event)"
+              @dragend="preview && onFieldDragEnd()"
+            >
               {{ field.label }}
             </label>
+
+            <!-- 没有名字的字段（非主提示词的多行文本之类）本来没有抓手，预览模式下补个角标 -->
+            <span
+              v-if="preview && !field.label"
+              class="panel-field-grip"
+              draggable="true"
+              title="点击定位节点 · 拖动调整顺序"
+              @pointerdown="onFieldGripPointerDown()"
+              @click="onFieldLabelClick(field)"
+              @dragstart="onFieldDragStart(field, $event)"
+              @dragend="onFieldDragEnd()"
+            >
+              <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
+                <circle cx="3" cy="2.5" r="0.9" fill="currentColor" />
+                <circle cx="7" cy="2.5" r="0.9" fill="currentColor" />
+                <circle cx="3" cy="5" r="0.9" fill="currentColor" />
+                <circle cx="7" cy="5" r="0.9" fill="currentColor" />
+                <circle cx="3" cy="7.5" r="0.9" fill="currentColor" />
+                <circle cx="7" cy="7.5" r="0.9" fill="currentColor" />
+              </svg>
+            </span>
 
             <textarea
               v-if="field.type === 'textarea'"
@@ -761,6 +814,10 @@ const props = defineProps({
   // 字段定义由外部直接给（工作流配置里还没保存的内存数据），传了就不再走接口
   fieldsOverride: { type: Array, default: null },
 });
+
+// 预览模式下拖动参数改了顺序，把新的顺序交回给工作流配置；
+// 点参数名则要求中间的图形预览定位到对应节点
+const emit = defineEmits(["reorder-fields", "focus-node"]);
 
 const flow = useVueFlow("demo");
 
@@ -1649,10 +1706,14 @@ function setLoraOpen(field, open) {
   props.data.loraOpen = { ...(props.data.loraOpen || {}), [field.id]: !!open };
 }
 
-// 提示词框常驻：取第一个文本类字段作为提示词；工作流没暴露文本字段时只作占位输入
-const promptField = computed(
-  () => editableFields.value.find((field) => field.type === "textarea" || field.type === "text") || null
-);
+// 提示词框常驻：优先用显式标记「主提示词」的文本字段，没标时退回第一个文本字段；
+// 都没有就只作占位输入。有多个多行文本时，靠位置猜很容易被拖拽排序带跑，所以给了显式标记
+const promptField = computed(() => {
+  const texts = editableFields.value.filter(
+    (field) => field.type === "textarea" || field.type === "text"
+  );
+  return texts.find((field) => field.primary) || texts[0] || null;
+});
 const promptDraft = ref("");
 const promptEl = ref(null);
 
@@ -1839,13 +1900,119 @@ function onPromptInput(event) {
   writePrompt(value);
 }
 
-// 其余字段：开关 → 下拉框 → 其他 → 随机数，同组内保持原有顺序
-const FIELD_RANK = { switch: 0, select: 1, random: 3 };
+// 参数网格严格按字段定义里的顺序渲染。以前这里按类型重排（开关→下拉→其他→随机数），
+// 但那样工作流配置里排好的顺序一上画布就被打乱，而且用户没法自己调。
+// 现在顺序完全由「工作流配置右侧拖动参数」决定，这里只负责按顺序画出来
 const gridFields = computed(() =>
-  editableFields.value
-    .filter((field) => field.id !== promptField.value?.id)
-    .sort((a, b) => (FIELD_RANK[a.type] ?? 2) - (FIELD_RANK[b.type] ?? 2))
+  editableFields.value.filter((field) => field.id !== promptField.value?.id)
 );
+
+// ---------------- 预览模式下拖动参数调整顺序 ----------------
+// 只在工作流配置右侧那块预览节点上启用：画布上的节点，拖动是移动节点本身
+const fieldsEl = ref(null);
+const dragFieldId = ref("");
+// 插入位（0..字段数），不是「第几个格子」：等于字段数就表示放到最后
+const dropIndex = ref(-1);
+
+// 抓手同时承担「拖动排序」和「点击定位节点」两件事：
+// 拖完浏览器一般不会再派发 click，个别情况下会，用这个标记挡掉
+let justDragged = false;
+
+function onFieldDragStart(field, event) {
+  dragFieldId.value = field.id;
+  dropIndex.value = -1;
+  justDragged = true;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    // 不写 data 的话 Firefox 不认这次拖拽
+    event.dataTransfer.setData("text/plain", field.id);
+  }
+}
+
+// 每次按下都重置，下一次点击才是干净的
+function onFieldGripPointerDown() {
+  justDragged = false;
+}
+
+// 点参数名：让中间的图形预览把这个节点挪到视野中央并高亮。
+// 不打开字段弹窗——点名字的意图是「这个参数是哪来的」，不是改配置
+function onFieldLabelClick(field) {
+  // preview 是 props，脚本里必须走 props.preview（模板里才有自动解包）
+  if (!props.preview || justDragged) return;
+  emit("focus-node", String(field.nodeId));
+}
+
+// 指针落在哪个插入位上。按坐标算，而不是「拖到哪个格子上」：
+// 字段之间的空隙、最后一行右边的空白都不属于任何格子，
+// 只给格子挂 drop 的话，拖到最后面会直接丢空、看起来像没反应
+function dropIndexOf(event) {
+  const el = fieldsEl.value;
+  if (!el) return -1;
+  const cells = [...el.querySelectorAll(".panel-field")];
+  if (!cells.length) return 0;
+  const x = event.clientX;
+  const y = event.clientY;
+  for (let index = 0; index < cells.length; index += 1) {
+    // 舞台整体被 transform: scale 缩放过，但指针坐标也是视口坐标，可以直接比
+    const rect = cells[index].getBoundingClientRect();
+    // 指针在这一行上方：插到这一行的第一个字段前面
+    if (y < rect.top) return index;
+    // 同一行：过中线才算插到它后面，否则插在它前面
+    if (y <= rect.bottom && x < rect.left + rect.width / 2) return index;
+  }
+  // 落到最后一行右边的空白、或整块下方：放到最后
+  return cells.length;
+}
+
+function onFieldsDragOver(event) {
+  // 没有正在拖的字段就不接管，避免外部拖进来的东西误触发落点
+  if (!dragFieldId.value) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  dropIndex.value = dropIndexOf(event);
+}
+
+function onFieldsDragLeave(event) {
+  // 在格子之间移动也会触发 dragleave，靠 relatedTarget 判断是不是真的离开了参数区，
+  // 否则落点线会一直闪。真离开就撤掉提示，不留一条「放不下」的线在那
+  const to = event.relatedTarget;
+  if (to && fieldsEl.value && fieldsEl.value.contains(to)) return;
+  dropIndex.value = -1;
+}
+
+// 插入位换算成真实下标：插入位是「去掉自己之后」的坐标，排在原位之前就要往回退一位
+const dropAt = computed(() => {
+  if (!dragFieldId.value || dropIndex.value < 0) return -1;
+  const from = gridFields.value.findIndex((field) => field.id === dragFieldId.value);
+  if (from < 0) return dropIndex.value;
+  return dropIndex.value > from ? dropIndex.value - 1 : dropIndex.value;
+});
+
+// 落点就是原位时不画提示线，免得出现「有线、松手却没变化」
+const canDropField = computed(() => {
+  const from = gridFields.value.findIndex((field) => field.id === dragFieldId.value);
+  return from >= 0 && dropAt.value >= 0 && dropAt.value !== from;
+});
+
+function onFieldDrop(event) {
+  if (!dragFieldId.value) return;
+  event.preventDefault();
+  // 先把落点取出来，onFieldDragEnd 会把拖拽状态清掉
+  const target = dropAt.value;
+  const from = gridFields.value.findIndex((field) => field.id === dragFieldId.value);
+  onFieldDragEnd();
+  if (from < 0 || target < 0 || target === from) return;
+  const next = [...gridFields.value];
+  const [moved] = next.splice(from, 1);
+  next.splice(target, 0, moved);
+  // 回传 nodeId.key 而不是 id：id 是前端拼出来的，父组件那份字段未必带
+  emit("reorder-fields", next.map((field) => `${field.nodeId}.${field.key}`));
+}
+
+function onFieldDragEnd() {
+  dragFieldId.value = "";
+  dropIndex.value = -1;
+}
 
 // 随机数默认就是"每次运行刷新"，只有显式关掉才用固定值
 function isRandom(field) {
@@ -3382,6 +3549,59 @@ async function run() {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 预览模式：参数可以拖动调整顺序，抓手在字段名上（输入框里拖动仍然是选文字） */
+.demo-node.is-preview .panel-field {
+  position: relative;
+}
+
+.demo-node.is-preview .panel-field-label {
+  cursor: grab;
+  user-select: none;
+}
+
+.demo-node.is-preview .panel-field.is-dragging {
+  opacity: 0.35;
+}
+
+/* 落点提示：拖到哪个格子，就插到那个格子的位置 */
+.demo-node.is-preview .panel-field.is-drop-target::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--c-accent);
+  pointer-events: none;
+}
+
+/* 没有名字的字段：抓手挪到右上角，不然预览模式下拖不动 */
+.demo-node.is-preview .panel-field-grip {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  display: flex;
+  color: var(--c-muted);
+  cursor: grab;
+  opacity: 0.55;
+}
+
+.demo-node.is-preview .panel-field-grip:hover {
+  opacity: 1;
+}
+
+/* 落点在最后：容器尾部补一条线。它是个 flex 项，紧跟在最后一个字段后面，
+   拖到最后一行右边的空白时也能看出「会放到这里」 */
+.demo-node.is-preview .panel-fields.is-drop-end::after {
+  content: "";
+  flex: 0 0 2px;
+  align-self: stretch;
+  min-height: 22px;
+  border-radius: 2px;
+  background: var(--c-accent);
 }
 
 /* 多 LoRA 加载器：整块占满面板宽度，一行一个 LoRA */

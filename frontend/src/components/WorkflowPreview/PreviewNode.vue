@@ -1,7 +1,7 @@
 <template>
   <div
     class="preview-node"
-    :class="{ 'is-configurable': data.exposed > 0 }"
+    :class="{ 'is-configurable': data.exposed > 0, 'is-focused': data.focused }"
     :style="{ '--n-hue': data.hue }"
   >
     <Handle type="target" :position="Position.Left" class="preview-handle" />
@@ -44,6 +44,14 @@ defineProps({
 
 .preview-node.is-configurable {
   border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+}
+
+/* 从右侧参数名点过来定位的那个节点：亮一圈强调色，一眼能找到 */
+.preview-node.is-focused {
+  border-color: var(--c-accent);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--c-accent) 45%, transparent),
+    0 6px 18px var(--c-shadow);
 }
 
 .preview-title {
@@ -106,6 +114,10 @@ html[data-theme="light"] .preview-node:hover {
 
 html[data-theme="light"] .preview-node.is-configurable {
   border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+}
+
+html[data-theme="light"] .preview-node.is-focused {
+  border-color: var(--c-accent);
 }
 
 html[data-theme="light"] .preview-id {

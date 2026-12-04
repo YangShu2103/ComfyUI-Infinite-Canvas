@@ -40,6 +40,8 @@ import { useTheme } from "../../composables/useTheme.js";
 const props = defineProps({
   workflow: { type: Object, default: null },
   fields: { type: Array, default: () => [] },
+  // 从右侧参数面板点参数名定位过来：{ id, seq }。seq 只是为了「同一个节点点第二次也重新居中」
+  focus: { type: Object, default: null },
 });
 
 const emit = defineEmits(["inspect"]);
@@ -120,6 +122,7 @@ const nodes = computed(() => {
         classType: info.class_type || "",
         hue: hueOf(info.class_type || id),
         exposed: exposedCount.value.get(id) || 0,
+        focused: props.focus ? String(props.focus.id) === String(id) : false,
       },
     };
   });
@@ -192,6 +195,48 @@ watch(
     await nextTick();
     scheduleFit();
   }
+);
+
+// 右侧点了参数名：把对应节点挪到视野中央。缩放保持用户当前的比例，
+// 太小看不清时才拉到 0.75，不硬塞一个固定值把整个图的排版打乱
+function centerOn(id) {
+  const node = flow.findNode(String(id));
+  const el = rootEl.value;
+  if (!node || !el) return false;
+  // 容器尺寸直接量 DOM：Vue Flow 内部那份 dimensions 是它自己量的，
+  // 面板宽度刚变过时可能还是旧值，拿它算居中会偏
+  const boxW = el.clientWidth;
+  const boxH = el.clientHeight;
+  if (!boxW || !boxH) return false;
+
+  const size = node.dimensions || {};
+  const nodeW = size.width || node.width || 168;
+  const nodeH = size.height || node.height || 46;
+  const pos = node.computedPosition || node.position || { x: 0, y: 0 };
+  // 缩放保持用户当前的比例，太小看不清时才拉到 0.75
+  const zoom = Math.max(flow.viewport.value.zoom || 1, 0.75);
+
+  flow.setViewport(
+    {
+      x: boxW / 2 - (pos.x + nodeW / 2) * zoom,
+      y: boxH / 2 - (pos.y + nodeH / 2) * zoom,
+      zoom,
+    },
+    { duration: 260 }
+  );
+  // 已经手动定位过，后续 resize 不要再自动 fit 把视野拉回去
+  needFit = false;
+  return true;
+}
+
+watch(
+  () => props.focus,
+  async (req) => {
+    if (!req || !req.id) return;
+    await nextTick();
+    centerOn(req.id);
+  },
+  { immediate: true }
 );
 
 let observer = null;

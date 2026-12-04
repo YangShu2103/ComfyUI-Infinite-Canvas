@@ -962,6 +962,8 @@ def _clean_fields(raw, workflow):
     """只保留工作流里真实存在、且是字面量（不是连线）的输入"""
     cleaned = []
     seen = set()
+    # 主提示词只能有一个：按配置顺序认第一个带标记的文本字段，后面重复的忽略
+    primary_taken = False
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
@@ -989,12 +991,21 @@ def _clean_fields(raw, workflow):
         seen.add(marker)
 
         title = (node.get("_meta") or {}).get("title")
+        # 显式给空字符串表示「不显示标签」，不能退回节点标题。
+        # 图像列表、提示词这类字段在画布上本来就有明确位置，再加个标签反而多余
+        raw_label = item.get("label")
+        label = (title or key) if raw_label is None else raw_label
         entry = {
             "nodeId": node_id,
             "key": key,
             "type": field_type,
-            "label": str(item.get("label") or title or key)[:40],
+            "label": str(label)[:40],
         }
+        # 主提示词标记：只有文本类字段才有意义，画布上它会显示成顶部那个大输入框。
+        # 不标的话画布退回「第一个文本字段」，多个文本字段时容易被拖拽顺序带跑
+        if field_type in ("text", "textarea") and item.get("primary") and not primary_taken:
+            entry["primary"] = True
+            primary_taken = True
         if field_type == "select":
             options = item.get("options")
             # 选项就是提交给 ComfyUI 的字面量，不能截断或丢弃，

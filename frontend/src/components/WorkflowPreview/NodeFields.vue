@@ -42,6 +42,27 @@
               />
             </div>
 
+            <!-- 多个文本字段时，靠位置猜哪个是提示词会被拖拽顺序带跑，这里明确指定。
+                 主提示词全局唯一，右边标出当前生效的是谁，勾了就是接管 -->
+            <label v-if="isTextType(entry.type)" class="nf-primary">
+              <input
+                v-model="entry.primary"
+                type="checkbox"
+                class="nf-check"
+                @change="onPrimaryChange(entry)"
+              />
+              <span class="nf-primary-text">作为主提示词（画布上显示为顶部大输入框）</span>
+              <span v-if="entry.primary" class="nf-primary-now is-on">当前生效</span>
+              <span v-else-if="isCurrentPrimary(entry)" class="nf-primary-now">默认生效</span>
+              <span
+                v-else-if="primary"
+                class="nf-primary-now"
+                :title="`当前主提示词：${primary.label || primary.key}（#${primary.nodeId}）`"
+              >
+                当前：{{ primary.label || primary.key }}
+              </span>
+            </label>
+
             <div v-if="entry.type === 'select'" class="nf-options">
               <div v-for="(_, i) in entry.options" :key="i" class="nf-row">
                 <input
@@ -129,6 +150,7 @@ import {
   isBboxValue,
   isMediaType,
   isSingleMedia,
+  isTextType,
   toNumber as toNum,
 } from "../../utils/fieldType.js";
 
@@ -139,7 +161,17 @@ const props = defineProps({
   node: { type: Object, default: null },
   fields: { type: Array, default: () => [] },
   title: { type: String, default: "" },
+  // 整个工作流当前生效的主提示词（可能属于别的节点）。
+  // 主提示词全局唯一，不告诉弹窗的话，第二个勾选会「看起来成功了但被静默覆盖」
+  primary: { type: Object, default: null },
 });
+
+// 这个字段就是当前生效的主提示词
+function isCurrentPrimary(entry) {
+  const primary = props.primary;
+  if (!primary) return false;
+  return String(primary.nodeId) === String(props.nodeId) && primary.key === entry.key;
+}
 
 const emit = defineEmits(["close", "change"]);
 
@@ -178,6 +210,7 @@ function buildEntries() {
       max: field?.max ?? "",
       step: field?.step ?? "",
       mediaIndex: Number.isInteger(field?.mediaIndex) ? field.mediaIndex : "",
+      primary: !!field?.primary,
       defaultText: preview(value),
     });
   }
@@ -269,8 +302,18 @@ function collect() {
         const index = toNum(entry.mediaIndex);
         if (index !== undefined) field.mediaIndex = index;
       }
+      // 主提示词：只有文本类字段能标，全局唯一由父组件保证
+      if (isTextType(entry.type) && entry.primary) field.primary = true;
       return field;
     });
+}
+
+// 同一节点内只能有一个主提示词：勾上一个就把其他的取消
+function onPrimaryChange(entry) {
+  if (!entry.primary) return;
+  for (const other of entries.value) {
+    if (other !== entry) other.primary = false;
+  }
 }
 
 function addOption(entry) {
@@ -304,6 +347,8 @@ function close() {
   position: absolute;
   inset: 0;
   z-index: 15;
+  /* 跟着容器走圆角：遮罩铺满整块预览区，不圆的话四个角会盖出四块直角黑边 */
+  border-radius: inherit;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -397,6 +442,36 @@ function close() {
   align-items: center;
   gap: 8px;
   cursor: pointer;
+}
+
+/* 主提示词勾选：文本类字段的从属设置，比「启用」弱一档 */
+.nf-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--c-muted);
+  cursor: pointer;
+}
+
+.nf-primary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 当前主提示词归属：勾之前就知道会替换掉谁 */
+.nf-primary-now {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--c-muted-2);
+  white-space: nowrap;
+}
+
+.nf-primary-now.is-on {
+  color: var(--accent-yellow);
 }
 
 .nf-check {

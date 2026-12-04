@@ -82,6 +82,9 @@
 
     <component v-for="dialog in dialogs" :is="dialog.component" :key="dialog.key" />
 
+    <!-- 全站轻提示：所有「已保存 / 已复制 / 失败」都走这一个出口 -->
+    <ToastHost />
+
     <!-- Shift 拖动节点时的素材影子：跟手一张缩略图 + 数量，落到目标节点上松手即添加 -->
     <Teleport to="body">
       <div
@@ -115,6 +118,7 @@ import CanvasContextMenu from "./components/CanvasContextMenu.vue";
 import TabBar from "./components/TabBar/index.vue";
 import CanvasMenu from "./components/CanvasMenu.vue";
 import LibraryDock from "./components/LibraryDock.vue";
+import ToastHost from "./components/ToastHost.vue";
 import { dialogs, openDialog, closeAllDialogs } from "./stores/dialogs.js";
 import { useGraph } from "./composables/useGraph.js";
 import { useCanvas } from "./composables/useCanvas.js";

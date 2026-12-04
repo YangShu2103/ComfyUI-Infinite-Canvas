@@ -255,8 +255,6 @@
           </section>
         </aside>
       </div>
-
-      <p v-if="message" class="am-msg">{{ message }}</p>
     </div>
   </FloatingWindow>
 </template>
@@ -269,6 +267,7 @@ export const meta = { key: "assets", title: "资产管理", order: 2 };
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import FloatingWindow from "../FloatingWindow/index.vue";
 import { closeDialog, isDialogOpen } from "../../stores/dialogs.js";
+import { toast } from "../../composables/useToast.js";
 
 const key = "assets";
 const title = "资产管理";
@@ -333,15 +332,7 @@ const selected = ref(new Set());
 let anchorIndex = -1;
 const loadedKeys = computed(() => assets.value.map(assetKey));
 
-const message = ref("");
-let messageTimer = 0;
 let searchTimer = 0;
-
-function toast(text) {
-  message.value = text;
-  clearTimeout(messageTimer);
-  messageTimer = setTimeout(() => (message.value = ""), 2600);
-}
 
 watch(
   visible,
@@ -535,7 +526,7 @@ async function removeFiles(files) {
     anchorIndex = -1;
     await reload();
   } catch {
-    toast("删除失败，请重试");
+    toast.error("删除失败，请重试");
   }
 }
 
@@ -557,13 +548,13 @@ async function downloadFiles(files) {
       body: JSON.stringify({ refs: refsOf(files), name: `${kind.value}-assets` }),
     });
     if (!response.ok) {
-      toast("打包失败");
+      toast.error("打包失败");
       return;
     }
     const blob = await response.blob();
     triggerDownload(blob, `${kind.value}-assets.zip`);
   } catch {
-    toast("打包失败，请重试");
+    toast.error("打包失败，请重试");
   }
 }
 
@@ -673,16 +664,22 @@ async function writeClipboard(text) {
   return fallbackCopy(text);
 }
 
+// 复制结果只有两种：成功给具体文案，失败统一提示
+function toastCopied(done, okText) {
+  if (done) toast(okText);
+  else toast.error("复制失败，请手动选择文本");
+}
+
 async function copyPrompt() {
   const text = promptText.value;
   if (!text) return;
-  toast((await writeClipboard(text)) ? "提示词已复制" : "复制失败");
+  toastCopied(await writeClipboard(text), "提示词已复制");
 }
 
 // 文本素材：把预览区读到的正文复制走
 async function copyPreviewText() {
   if (!previewText.value) return;
-  toast((await writeClipboard(previewText.value)) ? "文本已复制" : "复制失败");
+  toastCopied(await writeClipboard(previewText.value), "文本已复制");
 }
 
 function close() {
@@ -751,7 +748,6 @@ function formatTime(value) {
 }
 
 onBeforeUnmount(() => {
-  clearTimeout(messageTimer);
   clearTimeout(searchTimer);
 });
 </script>
@@ -1284,16 +1280,4 @@ onBeforeUnmount(() => {
   grid-column: auto;
 }
 
-.am-msg {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  padding: 7px 14px;
-  border: 1px solid var(--c-line);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--c-surface) 95%, transparent);
-  color: var(--c-text);
-  font-size: 12px;
-}
 </style>

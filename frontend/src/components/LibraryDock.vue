@@ -207,7 +207,7 @@
           </div>
 
           <footer class="lib-foot">
-            {{ copyTip || footerHint }}
+            {{ footerHint }}
           </footer>
         </template>
 
@@ -466,7 +466,7 @@
           </section>
 
           <footer class="lib-foot">
-            {{ propTip || "把下方素材拖到左边分类即可收藏；从收藏拖到画布上可直接使用" }}
+            把下方素材拖到左边分类即可收藏；从收藏拖到画布上可直接使用
           </footer>
 
           <!-- 收藏素材的右键菜单：重命名 / 删除 -->
@@ -651,6 +651,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, useLibrary } from "../composables/useLibrary.js";
 import { openDialog } from "../stores/dialogs.js";
+import { toast } from "../composables/useToast.js";
 
 const { panel, targetCount, toggle, close, insertPrompt, captureActive } = useLibrary();
 
@@ -673,8 +674,8 @@ function onDocPointerDown(event) {
 // 画布节点右键「收藏资产」写入后由 App 派发：面板开着就刷新树和素材
 function onAssetsChanged(event) {
   const detail = event.detail || {};
-  if (detail.error) flashPropTip(detail.error);
-  else flashPropTip(`已收藏到 ${String(detail.path || "").split("/").pop() || "分类"}`);
+  if (detail.error) toast.error(detail.error);
+  else toast(`已收藏到 ${String(detail.path || "").split("/").pop() || "分类"}`);
   if (panel.value !== "asset") return;
   currentCanvasId.value = readCanvasId();
   loadPropertyTree();
@@ -710,25 +711,16 @@ const footerHint = computed(() => {
   return `双击条目会同时插入到选中的 ${targetCount.value} 个节点`;
 });
 
-// 没有可写入的节点时，点击条目复制到剪贴板，底部短暂提示一下
-const copyTip = ref("");
-let copyTimer = 0;
-
+// 没有可写入的节点时，点击条目复制到剪贴板，结果走全局提示
 async function onPromptClick(item) {
   const result = await insertPrompt(item.text);
-  if (result !== "copied" && result !== "failed") return;
-  copyTip.value = result === "copied" ? "已复制到剪贴板" : "复制失败，请手动选择文本";
-  clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => {
-    copyTip.value = "";
-  }, 1600);
+  if (result === "copied") toast("已复制到剪贴板");
+  else if (result === "failed") toast.error("复制失败，请手动选择文本");
 }
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocPointerDown, true);
   window.removeEventListener("infinite-canvas:assets-changed", onAssetsChanged);
-  clearTimeout(copyTimer);
-  clearTimeout(propTipTimer);
   stopHistoryTimer();
   closeHistorySocket();
 });
@@ -1007,16 +999,6 @@ const propAssets = ref([]);
 const propLoading = ref(false);
 // 拖拽悬停中的分类，仅用于高亮
 const dropPath = ref("");
-const propTip = ref("");
-let propTipTimer = 0;
-
-function flashPropTip(text) {
-  propTip.value = text;
-  clearTimeout(propTipTimer);
-  propTipTimer = setTimeout(() => {
-    propTip.value = "";
-  }, 2200);
-}
 
 function readCanvasId() {
   try {
@@ -1285,12 +1267,12 @@ async function postProperty(action, payload) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.error) {
-      flashPropTip(data.error || "操作失败");
+      toast.error(data.error || "操作失败");
       return null;
     }
     return data;
   } catch {
-    flashPropTip("操作失败");
+    toast.error("操作失败");
     return null;
   }
 }
@@ -1299,7 +1281,7 @@ async function postProperty(action, payload) {
 async function createFolder(parentRow) {
   const ctx = parentRow ? parentRow.ctx : activeCtx.value;
   if (!ctx.canvas && !ctx.path) {
-    flashPropTip("先打开一个画布");
+    toast.info("先打开一个画布");
     return;
   }
   const name = window.prompt("新建分类名称", "");
@@ -1313,7 +1295,7 @@ async function createFolder(parentRow) {
   if (ctx.path) expanded.value = new Set([...expanded.value, ctx.path]);
   pathChosen = true;
   await loadPropertyTree();
-  flashPropTip("已新建分类");
+  toast("已新建分类");
 }
 
 async function renameFolder(row) {
@@ -1364,7 +1346,7 @@ async function collectInto(ctx, refs) {
     sources: refs,
   });
   if (!data) return;
-  flashPropTip(data.skipped ? `已收藏，${data.skipped} 个跳过` : "已收藏");
+  toast(data.skipped ? `已收藏，${data.skipped} 个跳过` : "已收藏");
   await loadPropertyTree();
 }
 
@@ -1424,14 +1406,15 @@ async function uploadInto(ctx, files) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      flashPropTip(data.error || "收藏失败");
+      toast.error(data.error || "收藏失败");
       return;
     }
     const saved = data.saved?.length || 0;
-    flashPropTip(saved ? `已收藏 ${saved} 个素材` : "没有可收藏的素材");
+    if (saved) toast(`已收藏 ${saved} 个素材`);
+    else toast.info("没有可收藏的素材");
     await loadPropertyTree();
   } catch {
-    flashPropTip("收藏失败");
+    toast.error("收藏失败");
   }
 }
 
@@ -1499,7 +1482,7 @@ async function removePropertyFile(file) {
   const data = await postProperty("remove", { canvas: file.canvas, path: file.refPath });
   if (!data) return;
   closePreview();
-  flashPropTip("已删除");
+  toast("已删除");
   await loadPropertyTree();
 }
 
@@ -1518,7 +1501,7 @@ async function renamePropertyFile(file) {
     name: `${name.trim()}${ext}`,
   });
   if (!data) return;
-  flashPropTip("已重命名");
+  toast("已重命名");
   await loadPropertyAssets();
 }
 
@@ -1526,7 +1509,7 @@ async function renamePropertyFile(file) {
 function collectRecent(file) {
   closePreview();
   if (!activeCtx.value.canvas && !activeCtx.value.path) {
-    flashPropTip("先在左侧选一个分类");
+    toast.info("先在左侧选一个分类");
     return;
   }
   const key = assetKey(file);

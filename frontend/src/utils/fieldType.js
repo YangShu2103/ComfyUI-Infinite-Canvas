@@ -28,6 +28,11 @@ export const MEDIA_LABELS = {
 export const MEDIA_INDEX_MAX = 8;
 export const MEDIA_UNITS = { image: "张", audio: "个", video: "个" };
 
+// 文本类字段：能当主提示词，也在参数网格里占一整行
+export function isTextType(type) {
+  return type === "text" || type === "textarea";
+}
+
 export function isMediaType(type) {
   return !!MEDIA_LABELS[type];
 }
