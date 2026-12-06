@@ -801,6 +801,7 @@ import VideoPlayer from "./VideoPlayer.vue";
 import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { resolutionSize } from "../../utils/bbox.js";
+import { gestureHeld, matchShortcut } from "../../keymap.js";
 import { useLibrary } from "../../composables/useLibrary.js";
 import { toast } from "../../composables/useToast.js";
 import { loadWorkflowFields } from "../../composables/useWorkflowFields.js";
@@ -922,7 +923,7 @@ function stopGhostDrag() {
 
 function onRootMouseDown(event) {
   if (props.preview) return;
-  if (!event.altKey || event.button !== 0) return;
+  if (!gestureHeld("canvas.duplicateDrag", event) || event.button !== 0) return;
   // 拦掉 Vue Flow 的拖拽，原节点保持不动
   event.preventDefault();
   event.stopPropagation();
@@ -1322,7 +1323,8 @@ const fileInput = ref(null);
 let emptyGrab = null;
 
 function onEmptyMouseDown(event) {
-  if (event.button !== 0 || event.altKey) return;
+  // 按着复制手势时不要记下起点：那一下是"拖出副本"，不是"点开文件选择框"
+  if (event.button !== 0 || gestureHeld("canvas.duplicateDrag", event)) return;
   emptyGrab = { x: event.clientX, y: event.clientY };
 }
 
@@ -1910,7 +1912,7 @@ function onPromptInput(event) {
 // 提示词框里按 Ctrl/⌘+Enter：把当前内容收藏进提示词库。
 // 输入框自己 stop 了冒泡，画布级快捷键收不到，所以在这里就地处理
 async function onPromptKeyDown(event) {
-  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  if (matchShortcut(event, "prompt") !== "prompt.save") return;
   event.preventDefault();
   const text = promptText();
   if (!String(text || "").trim()) {

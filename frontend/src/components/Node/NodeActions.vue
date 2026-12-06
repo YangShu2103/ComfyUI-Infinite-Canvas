@@ -277,7 +277,7 @@
                     <label
                       class="edit-layer"
                       :class="{ 'is-on': maskMode }"
-                      title="蒙板图层（Q）：打开后用画笔/橡皮涂的是蒙板，不是图像"
+                      :title="`蒙板图层（${keyHint('edit.maskToggle')}）：打开后用画笔/橡皮涂的是蒙板，不是图像`"
                       @mousedown.stop
                     >
                       <span class="edit-layer-text">蒙板</span>
@@ -296,7 +296,7 @@
                         type="button"
                         class="edit-tool"
                         :class="{ 'is-active': editTool === 'hand' }"
-                        title="抓手（H，按住空格临时切换）"
+                        :title="`抓手（${keyHint('edit.hand')}，按住${keyHint('edit.panHold')}临时切换）`"
                         @click="toggleHandTool"
                       >
                         抓手
@@ -305,7 +305,7 @@
                         type="button"
                         class="edit-tool"
                         :class="{ 'is-active': editTool === 'brush' }"
-                        title="画笔（B）"
+                        :title="`画笔（${keyHint('edit.brush')}）`"
                         @click="editTool = 'brush'"
                       >
                         画笔
@@ -314,7 +314,7 @@
                         type="button"
                         class="edit-tool"
                         :class="{ 'is-active': editTool === 'eraser' }"
-                        title="橡皮（E）"
+                        :title="`橡皮（${keyHint('edit.eraser')}）`"
                         @click="editTool = 'eraser'"
                       >
                         橡皮
@@ -370,7 +370,7 @@
                         type="button"
                         class="edit-mini"
                         :disabled="!previewEdit.canUndo"
-                        title="撤销上一笔"
+                        :title="`撤销上一笔（${keyHint('edit.undo')}）`"
                         @click="previewRef?.undoEdit()"
                       >
                         撤销
@@ -379,7 +379,7 @@
                         type="button"
                         class="edit-mini"
                         :disabled="!previewEdit.canRedo"
-                        title="恢复刚撤销的那一笔"
+                        :title="`恢复刚撤销的那一笔（${keyHint('edit.redo')}）`"
                         @click="previewRef?.redoEdit()"
                       >
                         恢复
@@ -470,7 +470,7 @@ import ExpandEditor from "./editors/ExpandEditor.vue";
 import SplitEditor from "./editors/SplitEditor.vue";
 import MergeEditor from "./editors/MergeEditor.vue";
 import { saveBlob } from "../../utils/download";
-import { matchShortcut } from "../../keymap.js";
+import { comboText, effectiveCombos, getAction, matchShortcut } from "../../keymap.js";
 import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
@@ -699,6 +699,14 @@ function isTypingTarget(target) {
   return !["range", "checkbox", "radio", "button", "color", "file"].includes(type);
 }
 
+// 工具栏提示里的键位跟着绑定走：用户改了键，提示也跟着变。
+// 读的是 overrides，所以在模板里调用会跟着改键一起重渲染
+function keyHint(id) {
+  const action = getAction(id);
+  if (!action) return "";
+  return comboText(effectiveCombos(action)[0]);
+}
+
 // 强度只在蒙板模式下有意义，抓手时也不调
 function stepMaskStrength(delta) {
   if (!maskMode.value || editTool.value === "hand") return false;
@@ -743,6 +751,8 @@ function applyEditAction(id) {
       return stepMaskStrength(1);
     case "edit.maskWeakerBig":
       return stepMaskStrength(-10);
+    case "edit.maskStrongerBig":
+      return stepMaskStrength(10);
     case "edit.maskReset":
       if (!maskMode.value) return false;
       maskStrength.value = DEFAULT_MASK_STRENGTH;
@@ -791,7 +801,7 @@ function requestUndo() {
 
 function requestRedo() {
   if (!previewRef.value?.canRedoEdit) {
-    toast.info("没有可恢复的笔迹，先按 Ctrl/⌘+Z 撤销一笔");
+    toast.info(`没有可恢复的笔迹，先按 ${keyHint("edit.undo")} 撤销一笔`);
     return;
   }
   previewRef.value?.redoEdit();

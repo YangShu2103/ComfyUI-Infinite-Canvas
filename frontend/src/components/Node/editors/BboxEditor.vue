@@ -120,6 +120,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { matchShortcut } from "../../../keymap.js";
 
 const props = defineProps({
   value: { type: Object, default: () => ({ __value__: [] }) },
@@ -477,29 +478,32 @@ function onKeyDown(event) {
   // 文本输入框里保留浏览器原生的复制粘贴
   if (tag === "INPUT" || tag === "TEXTAREA") return;
 
-  const mod = event.metaKey || event.ctrlKey;
-  if (mod && (event.key === "c" || event.key === "C")) {
+  // Esc 是锁定的退出键，不走注册表（注册表里 bindable=false）
+  if (event.key === "Escape") {
+    selected.value = -1;
+    return;
+  }
+
+  const action = matchShortcut(event, "bbox");
+  if (action === "bbox.copy") {
     if (!current.value) return;
     event.preventDefault();
     event.stopPropagation();
     clipboard = cloneBox(current.value);
     return;
   }
-  if (mod && (event.key === "v" || event.key === "V")) {
+  if (action === "bbox.paste") {
     if (!clipboard) return;
     event.preventDefault();
     event.stopPropagation();
     pasteBox();
     return;
   }
-
-  if (!current.value) return;
-  if (event.key === "Delete" || event.key === "Backspace") {
+  if (action === "bbox.delete") {
+    if (!current.value) return;
     event.preventDefault();
     event.stopPropagation();
     removeCurrent();
-  } else if (event.key === "Escape") {
-    selected.value = -1;
   }
 }
 

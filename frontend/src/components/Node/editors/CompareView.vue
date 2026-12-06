@@ -157,6 +157,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { matchShortcut } from "../../../keymap.js";
 
 const props = defineProps({
   kind: { type: String, default: "image" },
@@ -500,14 +501,15 @@ function onKeydown(event) {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable)) {
     return;
   }
-  if (event.code === "Space") {
+  const action = matchShortcut(event, "compare");
+  if (action === "compare.play") {
     event.preventDefault();
     event.stopPropagation();
     toggle();
-  } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+  } else if (action === "compare.prevFrame" || action === "compare.nextFrame") {
     event.preventDefault();
     event.stopPropagation();
-    seekTo(current.value + (event.key === "ArrowRight" ? FRAME : -FRAME));
+    seekTo(current.value + (action === "compare.nextFrame" ? FRAME : -FRAME));
   }
 }
 

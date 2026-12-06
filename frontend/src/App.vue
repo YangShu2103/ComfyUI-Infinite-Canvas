@@ -27,7 +27,8 @@
         :zoom-on-double-click="false"
         :connection-radius="0"
         connection-mode="strict"
-        :delete-key-code="['Backspace', 'Delete']"
+        :selection-key-code="selectionKeyCode"
+        :delete-key-code="deleteKeyCode"
         only-render-visible-elements
       >
         <Background :pattern-color="canvasGridColor" :gap="20" />
@@ -109,6 +110,7 @@
 import { computed, markRaw, onBeforeUnmount, onMounted, provide, ref } from "vue";
 import { VueFlow, getBezierPath } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
+import { gestureHeld } from "./keymap.js";
 import DemoNode from "./components/Node/index.vue";
 import PreprocessNode from "./components/Node/PreprocessNode.vue";
 import TimelineNode from "./components/Node/TimelineNode.vue";
@@ -228,6 +230,8 @@ const {
   restoreRunStates,
   mediaDropTarget,
   mediaDrag,
+  selectionKeyCode,
+  deleteKeyCode,
 } = useGraph();
 
 // 记录鼠标停在画布上的位置：Ctrl/Cmd + V 时把副本粘到这里；
@@ -307,7 +311,7 @@ function isCutBlocked(target) {
 }
 
 function onCutPointerDown(event) {
-  if (event.button !== 0 || !(event.ctrlKey || event.altKey)) return;
+  if (event.button !== 0 || !gestureHeld("canvas.cutWire", event)) return;
   const wrap = wrapEl.value;
   if (!wrap || isCutBlocked(event.target)) return;
 
@@ -631,10 +635,27 @@ function canvasIdOf() {
   }
 }
 
-// macOS 上 Ctrl + 左键会被当成右键，划线时要把右键菜单压掉
+// macOS 上 Ctrl + 左键会被系统当成右键，会弹出右键菜单。
+// 只要这个修饰键被某个「以左键按下开始」的画布手势占用了，就得把菜单压掉，
+// 否则用户按住它一拖，先弹出来的是菜单，手势根本没机会开始。
+// 反过来，没被任何手势占用的修饰键（比如把切线改走之后的 Ctrl）要把右键还给系统。
+const CANVAS_DRAG_GESTURES = [
+  "canvas.selectBox",
+  "canvas.cutWire",
+  "canvas.mediaGhost",
+  "canvas.duplicateDrag",
+];
+
+function canvasDragHeld(event) {
+  return CANVAS_DRAG_GESTURES.some((id) => gestureHeld(id, event));
+}
+
 function onContextMenu(event) {
-  if (event.ctrlKey || event.altKey) {
+  if (canvasDragHeld(event)) {
     event.preventDefault();
+    // 还要掐断冒泡：Vue Flow 在 window 上监听 contextmenu 并清空"按住的键"，
+    // 不拦住的话，按住 Ctrl 拖框选会在 mousedown 那一刻被它把状态清掉
+    event.stopPropagation();
     return;
   }
   const target = event.target;
@@ -729,7 +750,7 @@ async function downloadNodeAssets(nodeId) {
 
 // Vue Flow 的画布平移走的是 d3-zoom 的 mousedown，pointerdown 拦不住它
 function onCutMouseDown(event) {
-  if (event.button !== 0 || !(event.ctrlKey || event.altKey)) return;
+  if (event.button !== 0 || !gestureHeld("canvas.cutWire", event)) return;
   if (isCutBlocked(event.target)) return;
   event.preventDefault();
   event.stopPropagation();

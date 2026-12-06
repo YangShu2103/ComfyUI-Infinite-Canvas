@@ -103,6 +103,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import NodeTitle from "./NodeTitle.vue";
 import { useLibrary, PROMPT_DRAG_TYPE } from "../../composables/useLibrary";
+import { matchShortcut } from "../../keymap.js";
 import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
@@ -169,7 +170,7 @@ function onBodyKeyDown(event) {
   event.stopPropagation();
   if (event.key === "Escape") bodyEl.value?.blur();
   // Ctrl/⌘ + Enter：把这段文字直接收藏进提示词库，省掉开面板复制粘贴
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+  if (matchShortcut(event, "prompt") === "prompt.save") {
     event.preventDefault();
     collectPrompt();
   }

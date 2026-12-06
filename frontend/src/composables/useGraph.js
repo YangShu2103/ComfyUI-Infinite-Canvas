@@ -1,5 +1,6 @@
 import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
+import { matchShortcut, gestureHeld, gestureKeyCode, flowKeyCodes } from "../keymap.js";
 import { createTimeline } from "../utils/timeline";
 import { cachedWorkflowFields, loadWorkflowFields } from "./useWorkflowFields.js";
 
@@ -2005,22 +2006,22 @@ export function useGraph() {
 
   function onCopyPasteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-    const key = String(event.key || "").toLowerCase();
-    if (key !== "c" && key !== "v" && key !== "z") return;
     if (isTypingTarget(event.target)) return;
 
-    if (key === "z") {
+    const action = matchShortcut(event, "canvas");
+    if (action === "canvas.undo") {
       if (undo()) event.preventDefault();
       return;
     }
-    if (key === "c") {
+    if (action === "canvas.copy") {
       if (copySelection()) {
         writeClipboardEnvelope();
         event.preventDefault();
       }
       return;
     }
+    if (action !== "canvas.paste") return;
+
     // Ctrl/Cmd + V 交给 paste 事件处理：需要先看系统剪贴板里有没有图片。
     // 这里不能 preventDefault，否则原生 paste 事件不会触发；
     // paste 事件是浏览器异步派发的，等它先处理，没来（剪贴板为空）才兜底粘贴节点
@@ -2099,12 +2100,11 @@ export function useGraph() {
 
   window.addEventListener("paste", onSystemPaste, true);
 
-  // Shift + G：把框选的节点打包成一个素材节点
+  // 打包选中节点（默认 Shift + G）：把框选的节点打包成一个素材节点
   function onPackKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (!event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (String(event.key || "").toLowerCase() !== "g") return;
     if (isTypingTarget(event.target)) return;
+    if (matchShortcut(event, "canvas") !== "canvas.pack") return;
     if (packSelection()) event.preventDefault();
   }
   window.addEventListener("keydown", onPackKey);
@@ -2113,8 +2113,8 @@ export function useGraph() {
   // 这样键盘删除也能撤销（监听顺序上我们比 VueFlow 组件先注册）
   function onDeleteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.key !== "Backspace" && event.key !== "Delete") return;
     if (isTypingTarget(event.target)) return;
+    if (matchShortcut(event, "canvas") !== "canvas.delete") return;
     const selected = flow.getSelectedNodes?.value || [];
     if (!selected.length) return;
     captureUndo(true);
@@ -2224,31 +2224,40 @@ export function useGraph() {
     appendItems(dropId, items);
   }
 
-  // Shift 按下期间禁止拖动节点：否则节点会跟着鼠标跑，和素材影子抢画面
+  // 选框 / 素材影子这两个手势按住修饰键期间禁止拖动节点：
+  // 否则节点会跟着鼠标跑，和选框、影子抢画面。
+  // 用 loose 比较（只要求"包含"），按住 Shift 再补按 Alt 不会把状态抖掉
   function setNodesDraggable(on) {
     if (!flow.nodesDraggable) return;
     if (flow.nodesDraggable.value !== on) flow.nodesDraggable.value = on;
   }
 
-  function onShiftKeyDown(event) {
-    if (event.key === "Shift") setNodesDraggable(false);
+  const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph"]);
+  const dragLockHeld = (event) =>
+    gestureHeld("canvas.selectBox", event, true) || gestureHeld("canvas.mediaGhost", event, true);
+
+  function onModifierKeyDown(event) {
+    if (!MODIFIER_KEYS.has(event.key)) return;
+    if (dragLockHeld(event)) setNodesDraggable(false);
   }
 
-  function onShiftKeyUp(event) {
-    if (event.key === "Shift") setNodesDraggable(true);
+  function onModifierKeyUp(event) {
+    if (!MODIFIER_KEYS.has(event.key)) return;
+    // 松开时 event 上的修饰键状态已经是新的了，直接按当前状态重算
+    if (!dragLockHeld(event)) setNodesDraggable(true);
   }
 
-  function onShiftBlur() {
+  function onModifierBlur() {
     setNodesDraggable(true);
   }
 
-  window.addEventListener("keydown", onShiftKeyDown, true);
-  window.addEventListener("keyup", onShiftKeyUp, true);
-  window.addEventListener("blur", onShiftBlur);
+  window.addEventListener("keydown", onModifierKeyDown, true);
+  window.addEventListener("keyup", onModifierKeyUp, true);
+  window.addEventListener("blur", onModifierBlur);
 
-  // 在节点上按下 Shift 开始拖：只有超过 4px 才算拖动，纯粹 Shift 点选不受影响
+  // 在节点上按下修饰键开始拖：只有超过 4px 才算拖动，纯粹点选不受影响
   function onMediaDragPointerDown(event) {
-    if (!event.shiftKey || event.button !== 0 || mediaDragSession) return;
+    if (!gestureHeld("canvas.mediaGhost", event) || event.button !== 0 || mediaDragSession) return;
     if (isTypingTarget(event.target)) return;
     const el = event.target instanceof Element ? event.target.closest(".vue-flow__node") : null;
     // 多选后盖在选区上的 .vue-flow__nodesselection 会接走 pointerdown，这里按坐标兜底
@@ -3639,9 +3648,19 @@ export function useGraph() {
     return flow.screenToFlowCoordinate({ x: clientX, y: clientY });
   }
 
+  // 框选手势的修饰键：Vue Flow 靠 selectionKeyCode 决定「按住哪个键拖出选框」。
+  // 用户在快捷键面板里改了「Shift + 拖拽」的修饰键，这里要跟着变
+  const selectionKeyCode = computed(() => gestureKeyCode("canvas.selectBox") || "Shift");
+
+  // 删除节点是 Vue Flow 自己执行的（我们只抢在前面存一份撤销快照），
+  // 所以「删除选中节点」的键位也得同步给它，不然改键只改了一半
+  const deleteKeyCode = computed(() => flowKeyCodes("canvas.delete"));
+
   return {
     nodes,
     edges,
+    selectionKeyCode,
+    deleteKeyCode,
     connectSnap,
     connectedSources,
     connectedTargets,

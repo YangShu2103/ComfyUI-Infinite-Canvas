@@ -28,6 +28,7 @@
           恢复默认
         </button>
       </div>
+
       <!-- 平台切换：默认 Windows（多数用户），可切到 Mac 核对键位 -->
       <div class="sc-plat" role="group" aria-label="键位平台">
         <button
@@ -84,9 +85,37 @@
               :key="item.id || `${group.id}-${i}`"
               class="sc-item"
             >
-              <!-- 可改的动作：整组键帽是一个按钮，点一下进入录制 -->
+              <!--
+                手势类：只有前面的修饰键是可点的按钮，手势词留在按钮外面。
+                这样鼠标移入时高亮只罩住「能改的那一格」，不会连手势词一起框住。
+              -->
+              <template v-if="item.bindable && isGestureAction(item)">
+                <span class="sc-gesture-combo">
+                  <button
+                    class="sc-combo"
+                    :class="{
+                      'is-recording': recordingId === item.id,
+                      'is-custom': isCustomized(item.id),
+                    }"
+                    type="button"
+                    :title="
+                      recordingId === item.id
+                        ? '按 Esc 取消，Backspace 恢复默认'
+                        : '点击改前面的修饰键'
+                    "
+                    @click="startRecord(item)"
+                  >
+                    <kbd v-if="recordingId === item.id" class="sc-key is-live">按键…</kbd>
+                    <kbd v-else class="sc-key">{{ keyLabel(modifierOf(item), platform) }}</kbd>
+                  </button>
+                  <span class="sc-plus">+</span>
+                  <span class="sc-gesture">{{ gestureTokenOf(item) }}</span>
+                </span>
+              </template>
+
+              <!-- 纯键盘动作：整组键帽是一个按钮，点一下进入录制 -->
               <button
-                v-if="item.bindable"
+                v-else-if="item.bindable"
                 class="sc-combo"
                 :class="{
                   'is-recording': recordingId === item.id,
@@ -105,24 +134,27 @@
                 </template>
                 <template v-else>
                   <template v-for="(token, k) in item.shown[0]" :key="k">
-                    <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                    <kbd v-if="!isGestureWord(token)" class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                    <span v-else class="sc-gesture">{{ token }}</span>
                     <span v-if="k < item.shown[0].length - 1" class="sc-plus">+</span>
                   </template>
                 </template>
               </button>
               <span v-else class="sc-combo is-static">
                 <template v-for="(token, k) in item.shown[0]" :key="k">
-                  <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                  <kbd v-if="!isGestureWord(token)" class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                  <span v-else class="sc-gesture">{{ token }}</span>
                   <span v-if="k < item.shown[0].length - 1" class="sc-plus">+</span>
                 </template>
               </span>
 
-              <!-- 备选键紧跟在主键后面：Ctrl+Shift+Z / Ctrl+Y -->
+              <!-- 备选键紧跟在主键后面：Delete / Backspace -->
               <span v-for="(combo, ci2) in item.shown.slice(1)" :key="ci2" class="sc-alt">
                 <span class="sc-alt-sep">/</span>
                 <span class="sc-keys">
                   <template v-for="(token, k) in combo" :key="k">
-                    <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                    <kbd v-if="!isGestureWord(token)" class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                    <span v-else class="sc-gesture">{{ token }}</span>
                     <span v-if="k < combo.length - 1" class="sc-plus">+</span>
                   </template>
                 </span>
@@ -148,10 +180,26 @@
     <footer class="sc-foot">
       <span v-if="recordError" class="sc-error">{{ recordError }}</span>
       <span v-else-if="recordingId" class="sc-tip">
-        按下要绑定的键，Esc 取消，Backspace 恢复默认
+        {{ recordingGesture ? "按下要绑定的修饰键（Ctrl / Shift / Alt）" : "按下要绑定的键" }}，Esc 取消，Backspace 恢复默认
       </span>
       <span v-else class="sc-tip">
         点键帽可以改键；输入框里打字时不会触发画布快捷键
+      </span>
+      <!-- 导入导出：整份配置层面的操作，放右下角和提示同一行 -->
+      <span class="sc-foot-tools">
+        <button class="sc-tool" type="button" title="把当前键位导出成 JSON 文件" @click="doExport">
+          导出
+        </button>
+        <button class="sc-tool" type="button" title="从 JSON 文件导入键位（整份替换）" @click="pickImport">
+          导入
+        </button>
+        <input
+          ref="fileEl"
+          class="sc-file"
+          type="file"
+          accept="application/json,.json"
+          @change="onFilePicked"
+        />
       </span>
     </footer>
   </div>
@@ -159,16 +207,24 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { keyLabel, SHORTCUT_GROUPS } from "../shortcuts";
+import { GESTURE_TOKENS, keyLabel, SHORTCUT_GROUPS } from "../shortcuts";
 import {
   comboFromEvent,
   effectiveCombos,
+  exportKeymap,
+  getAction,
+  gestureComboFromEvent,
+  gestureTokenOf,
   hasCustom,
+  importKeymap,
   isCustomized,
+  isGestureAction,
   resetAllCombos,
   resetCombo,
   setCombo,
 } from "../keymap.js";
+import { keyOf } from "../utils/keys.js";
+import { toast } from "../composables/useToast.js";
 
 const props = defineProps({
   // 面板是否常驻：状态由 LibraryDock 统一持有，这里只负责显示和请求切换
@@ -192,6 +248,18 @@ const groups = computed(() =>
     items: group.items.map((item) => ({ ...item, shown: effectiveCombos(item) })),
   }))
 );
+
+// 手势词（"拖拽" / "拖节点" / "滚轮" / "双击空白"）不是按键，
+// 不用键帽样式渲染，免得看起来像"按这个键"
+function isGestureWord(token) {
+  return GESTURE_TOKENS.has(token) || /^(双击|单击|拖拽|拖节点|滚轮)/.test(token);
+}
+
+// 手势组合里的修饰键（"Shift + 拖拽" 的 Shift）；手势词本身返回空串
+function modifierOf(item) {
+  const combo = item.shown?.[0] || [];
+  return combo.find((token) => !isGestureWord(token)) || "";
+}
 
 const total = computed(() =>
   groups.value.reduce((sum, group) => sum + group.items.length, 0)
@@ -247,6 +315,9 @@ const columns = computed(() => {
 const recordingId = ref("");
 const recordError = ref("");
 
+// 正在录的是不是鼠标手势（这类只收修饰键）
+const recordingGesture = computed(() => isGestureAction(getAction(recordingId.value)));
+
 function startRecord(item) {
   if (!item.bindable) return;
   if (recordingId.value === item.id) {
@@ -256,12 +327,63 @@ function startRecord(item) {
   recordError.value = "";
   recordingId.value = item.id;
   window.addEventListener("keydown", onRecordKey, true);
+  window.addEventListener("pointerdown", onRecordPointerDown, true);
 }
 
 function cancelRecord() {
   recordingId.value = "";
   recordError.value = "";
   window.removeEventListener("keydown", onRecordKey, true);
+  window.removeEventListener("pointerdown", onRecordPointerDown, true);
+}
+
+// 点到别处就退出录制：包括点空白、点另一条键位
+function onRecordPointerDown(event) {
+  if (!recordingId.value) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+
+  const combo = document.querySelector(".sc-combo.is-recording");
+  if (combo) {
+    // 点在正在录制的那一格上不算"点到别处"，交给它的 click 收尾（再点一下 = 取消）
+    if (combo.contains(target)) return;
+    // 复位类按钮也不在这里收：复位要「退出录制 + 恢复键位」一次做完，
+    // 分成两步会先闪一下"已修改"的键位再跳回默认
+    if (target.closest(".sc-reset") && combo.closest(".sc-item")?.contains(target)) return;
+  }
+  // 全局「恢复默认」同理，它自己也调了 cancelRecord
+  if (target.closest(".sc-reset-all")) return;
+  cancelRecord();
+}
+
+function commitCombo(id, combo) {
+  const result = setCombo(id, combo);
+  if (!result.ok) {
+    recordError.value = result.error;
+    return;
+  }
+  cancelRecord();
+  nextTick(measureGroups);
+}
+
+// 只按修饰键的按键（Shift / Ctrl / Alt / ⌘）
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph"]);
+
+function recordGesture(item, event) {
+  const key = keyOf(event);
+  if (!MODIFIER_KEYS.has(key)) {
+    recordError.value = "拖拽手势只能改前面的修饰键（Ctrl / Shift / Alt）";
+    return;
+  }
+  const combo = gestureComboFromEvent(event, gestureTokenOf(item));
+  // 一个修饰键都没按：继续等，别把「光秃秃的拖拽」存进去
+  if (!combo) return;
+  // 选框走 Vue Flow 的 selectionKeyCode，它只认单个键名
+  if (item.id === "canvas.selectBox" && combo.length > 2) {
+    recordError.value = "选框手势只能用一个修饰键";
+    return;
+  }
+  commitCombo(item.id, combo);
 }
 
 function onRecordKey(event) {
@@ -284,21 +406,22 @@ function onRecordKey(event) {
     return;
   }
 
+  const item = getAction(recordingId.value);
+  if (isGestureAction(item)) {
+    recordGesture(item, event);
+    return;
+  }
+
   const combo = comboFromEvent(event);
   // 只按了修饰键（Ctrl / Shift 等），继续等真正的键
   if (!combo) return;
-
-  const result = setCombo(recordingId.value, combo);
-  if (!result.ok) {
-    recordError.value = result.error;
-    return;
-  }
-  cancelRecord();
-  nextTick(measureGroups);
+  commitCombo(recordingId.value, combo);
 }
 
 function resetItem(item) {
   if (!item.id) return;
+  // 点复位图标时如果还在录这一条，先把录制收掉，别让键帽继续停在「按键…」
+  cancelRecord();
   resetCombo(item.id);
   nextTick(measureGroups);
 }
@@ -309,8 +432,60 @@ function resetAll() {
   nextTick(measureGroups);
 }
 
+// ---------------------------------------------------------------- 导入导出
+
+const fileEl = ref(null);
+
+function doExport() {
+  const blob = new Blob([JSON.stringify(exportKeymap(), null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "infinite-canvas-keymap.json";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // 立刻回收会让部分浏览器来不及下载，等一下再撤
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("已导出键位配置");
+}
+
+function pickImport() {
+  fileEl.value?.click();
+}
+
+async function onFilePicked(event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  // 清空 value：同一个文件再选一次也能触发 change
+  input.value = "";
+  if (!file) return;
+  let text = "";
+  try {
+    text = await file.text();
+  } catch {
+    toast.error("读不了这个文件");
+    return;
+  }
+  const result = importKeymap(text);
+  if (!result.ok) {
+    toast.error(result.error);
+    return;
+  }
+  cancelRecord();
+  nextTick(measureGroups);
+  toast(
+    result.skipped
+      ? `已导入 ${result.count} 项，忽略 ${result.skipped} 项未知动作`
+      : `已导入 ${result.count} 项键位`
+  );
+}
+
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onRecordKey, true);
+  window.removeEventListener("pointerdown", onRecordPointerDown, true);
 });
 </script>
 
@@ -323,10 +498,12 @@ onBeforeUnmount(() => {
   color: var(--c-text);
 }
 
+/* 窄屏（面板宽 min(720px, 56vw)）时宁可换行，也不要把标题挤成竖排 */
 .sc-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 12px 14px 10px;
   border-bottom: 1px solid var(--c-line);
 }
@@ -335,8 +512,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
+}
+
+.sc-title,
+.sc-count,
+.sc-reset-all {
+  white-space: nowrap;
 }
 
 /* 销钉：和 LibraryDock 里的 .lib-pin 同款，作用域隔离所以在这里复刻一份 */
@@ -435,6 +618,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  /* 极窄时会被挤到第二行，钉在右端看着才像"关闭"而不是散落的图标 */
+  margin-left: auto;
   width: 24px;
   height: 24px;
   padding: 0;
@@ -526,6 +711,17 @@ onBeforeUnmount(() => {
   color: inherit;
 }
 
+/*
+  手势行：[修饰键按钮] + [手势词]。外面这层只负责把它们按 2px 间距拼起来，
+  间距和普通键帽组一致；按钮只有修饰键那一格，所以移入高亮也只罩住那一格。
+*/
+.sc-gesture-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
 .sc-combo.is-static {
   cursor: default;
 }
@@ -581,6 +777,22 @@ button.sc-combo.is-recording {
   border-style: dashed;
   color: var(--accent-yellow);
   animation: sc-blink 1s ease-in-out infinite;
+}
+
+/*
+  手势词（拖拽 / 拖节点 / 双击空白 / 滚轮）不是键盘按键，
+  所以不给它键帽的边框和底色，只留浅一档的文字——
+  一眼能分出「这个要按键」和「这个是鼠标动作」。
+*/
+.sc-gesture {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 1px;
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 @keyframes sc-blink {
@@ -650,11 +862,53 @@ button.sc-combo.is-recording {
 
 .sc-foot {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* 高度固定，录制/报错切换时整块不会上下跳 */
+  min-height: 34px;
   padding: 8px 14px 10px;
   border-top: 1px solid var(--c-line);
   color: var(--c-muted);
   font-size: 11px;
   line-height: 1.5;
+}
+
+/* 提示/报错占满剩余宽度，导出导入钉在右下角 */
+.sc-tip,
+.sc-error {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sc-foot-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* 导出 / 导入：和「恢复默认」同一套小按钮样式 */
+.sc-tool {
+  padding: 2px 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.sc-tool:hover {
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
+}
+
+.sc-file {
+  display: none;
 }
 
 .sc-tip {

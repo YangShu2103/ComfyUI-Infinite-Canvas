@@ -388,6 +388,7 @@ import {
   roundToFrame,
 } from "../../../utils/timeline";
 import { keyOf } from "../../../utils/keys.js";
+import { matchShortcut } from "../../../keymap.js";
 
 const props = defineProps({
   nodeId: { type: String, required: true },
@@ -2019,14 +2020,13 @@ function onFullscreenChange() {
 
 // 全屏浮层挂在 body 上，编辑器自身的按键收不到，单独监听
 function onFullscreenKey(event) {
-  const key = keyOf(event);
-  if (key === "Escape") {
+  if (keyOf(event) === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     exitFullscreen();
     return;
   }
-  if (key === " ") {
+  if (matchShortcut(event, "timeline") === "timeline.play") {
     event.preventDefault();
     event.stopPropagation();
     togglePlay();
@@ -2252,43 +2252,52 @@ function isTypingTarget(target) {
 
 function onKeyDown(event) {
   if (isTypingTarget(event.target)) return;
-  // 输入法开着时字母键的 event.key 会变成 Process，按物理键位取
-  const key = keyOf(event);
-  if (key === "Delete" || key === "Backspace") {
+  // Esc 是锁定的退出键，不走注册表（注册表里 bindable=false）
+  if (keyOf(event) === "Escape") {
+    selectedClipId.value = "";
+    return;
+  }
+
+  const action = matchShortcut(event, "timeline");
+  if (!action) return;
+
+  if (action === "timeline.delete") {
     if (!selectedClip.value) return;
     event.preventDefault();
     event.stopPropagation();
     removeSelected();
     return;
   }
-  if (key === " ") {
+  if (action === "timeline.play") {
     event.preventDefault();
     event.stopPropagation();
     togglePlay();
     return;
   }
-  if (key === "s" || key === "S") {
+  if (action === "timeline.split") {
     event.preventDefault();
     event.stopPropagation();
     splitAtPlayhead();
     return;
   }
-  if (key === "f" || key === "F") {
+  if (action === "timeline.fullscreen") {
     event.preventDefault();
     event.stopPropagation();
     if (fullscreen.value) exitFullscreen();
     else enterFullscreen();
     return;
   }
-  if (key === "ArrowLeft" || key === "ArrowRight") {
+  if (
+    action === "timeline.prevFrame" ||
+    action === "timeline.nextFrame" ||
+    action === "timeline.prevSecond" ||
+    action === "timeline.nextSecond"
+  ) {
     event.preventDefault();
     event.stopPropagation();
-    const step = event.shiftKey ? 1 : 1 / fps.value;
-    setPlayheadTime(playhead.value + (key === "ArrowLeft" ? -step : step));
-    return;
-  }
-  if (key === "Escape") {
-    selectedClipId.value = "";
+    const back = action === "timeline.prevFrame" || action === "timeline.prevSecond";
+    const step = action.endsWith("Second") ? 1 : 1 / fps.value;
+    setPlayheadTime(playhead.value + (back ? -step : step));
   }
 }
 

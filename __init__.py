@@ -323,8 +323,40 @@ def _list_workflows():
     return items
 
 
+def _clean_keymap(raw):
+    """快捷键改键结果：{ts, overrides: {actionId: [token, ...]}}
+
+    前端传什么都要过一遍：只留「动作 id -> 组合键数组」这种形状，
+    脏数据直接丢掉，避免一份坏配置把面板打不开。
+    """
+    result = {"ts": 0, "overrides": {}}
+    if not isinstance(raw, dict):
+        return result
+    try:
+        result["ts"] = int(raw.get("ts") or 0)
+    except (TypeError, ValueError):
+        result["ts"] = 0
+    items = raw.get("overrides")
+    if not isinstance(items, dict):
+        return result
+    for action_id, combo in items.items():
+        if not isinstance(action_id, str) or not action_id or len(action_id) > 64:
+            continue
+        if not isinstance(combo, list) or not combo or len(combo) > 4:
+            continue
+        if not all(isinstance(token, str) and 0 < len(token) <= 24 for token in combo):
+            continue
+        result["overrides"][action_id] = [str(token) for token in combo]
+    return result
+
+
 def _load_settings():
-    settings = {"comfy_address": "", "workflow_order": [], "fab_position": None}
+    settings = {
+        "comfy_address": "",
+        "workflow_order": [],
+        "fab_position": None,
+        "keymap": {"ts": 0, "overrides": {}},
+    }
     path = _settings_path()
     if os.path.isfile(path):
         try:
@@ -337,6 +369,7 @@ def _load_settings():
             order = data.get("workflow_order", [])
             if isinstance(order, list):
                 settings["workflow_order"] = [str(name) for name in order if name]
+            settings["keymap"] = _clean_keymap(data.get("keymap"))
             fab = data.get("fab_position")
             if isinstance(fab, dict):
                 try:
@@ -350,7 +383,7 @@ def _load_settings():
     return settings
 
 
-def _save_settings(address=None, workflow_order=None, fab_position=None):
+def _save_settings(address=None, workflow_order=None, fab_position=None, keymap=None):
     settings = _load_settings()
     if address is not None:
         settings["comfy_address"] = address
@@ -358,6 +391,8 @@ def _save_settings(address=None, workflow_order=None, fab_position=None):
         settings["workflow_order"] = [str(name) for name in workflow_order if name]
     if fab_position is not None:
         settings["fab_position"] = fab_position
+    if keymap is not None:
+        settings["keymap"] = _clean_keymap(keymap)
     os.makedirs(_data_dir(), exist_ok=True)
     with open(_settings_path(), "w", encoding="utf-8") as handle:
         json.dump(settings, handle, ensure_ascii=False, indent=2)
@@ -2186,6 +2221,16 @@ def register_routes(app):
     async def get_fab_position(request):
         return web.json_response({"fab_position": _load_settings().get("fab_position")})
 
+    async def get_keymap(request):
+        return web.json_response(_load_settings().get("keymap"))
+
+    async def save_keymap(request):
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+        return web.json_response(_save_settings(keymap=payload)["keymap"])
+
     async def save_fab_position(request):
         try:
             payload = await request.json()
@@ -3201,6 +3246,8 @@ def register_routes(app):
             web.post(f"{API_PREFIX}/settings", save_settings),
             web.get(f"{API_PREFIX}/fab-position", get_fab_position),
             web.post(f"{API_PREFIX}/fab-position", save_fab_position),
+            web.get(f"{API_PREFIX}/keymap", get_keymap),
+            web.post(f"{API_PREFIX}/keymap", save_keymap),
             web.get(f"{API_PREFIX}/workflows", list_workflows),
             web.post(f"{API_PREFIX}/workflows", save_workflow),
             web.put(f"{API_PREFIX}/workflows/order", reorder_workflows),

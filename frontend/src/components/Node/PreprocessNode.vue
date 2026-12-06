@@ -555,6 +555,7 @@ import LoraEditor from "./editors/LoraEditor.vue";
 import { FILE_ASSET_DRAG_TYPE, useLibrary } from "../../composables/useLibrary.js";
 import { toast } from "../../composables/useToast.js";
 import { resolutionSize } from "../../utils/bbox.js";
+import { matchShortcut } from "../../keymap.js";
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -805,7 +806,7 @@ function onShotPromptInput(shot, event) {
 
 // Ctrl/⌘ + Enter：把这个镜头的提示词收藏进提示词库
 async function onShotPromptKeyDown(shot, event) {
-  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  if (matchShortcut(event, "prompt") !== "prompt.save") return;
   event.preventDefault();
   if (!String(shot.prompt || "").trim()) {
     toast.error("提示词还是空的");

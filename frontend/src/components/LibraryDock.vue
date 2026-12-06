@@ -2327,7 +2327,7 @@ function placePreview(width, height, ready) {
 /* 快捷键说明比资产库再宽一点：Windows 下 Ctrl 键帽更宽，
    两列要留够说明文字的折行空间，否则会挤出孤字 */
 .library-panel.is-shortcut {
-  width: min(660px, 56vw);
+  width: min(720px, 56vw);
 }
 
 .dock-enter-from,
