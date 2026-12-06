@@ -454,7 +454,7 @@
             :readonly="!data.workflow"
             spellcheck="false"
             @input="onPromptInput"
-            @keydown.stop
+            @keydown.stop="onPromptKeyDown"
           />
 
           <!-- 底栏浮在输入区上方，向上渐隐；文字可以一直写到容器底部 -->
@@ -802,6 +802,7 @@ import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { resolutionSize } from "../../utils/bbox.js";
 import { useLibrary } from "../../composables/useLibrary.js";
+import { toast } from "../../composables/useToast.js";
 import { loadWorkflowFields } from "../../composables/useWorkflowFields.js";
 
 const props = defineProps({
@@ -1815,8 +1816,14 @@ function endFieldResize() {
 onBeforeUnmount(endFieldResize);
 
 // 提示词框的插入目标：面板展开的节点都能接收，多选时一次写给所有节点
-const { open: openLibrary, registerTarget, unregisterTarget, registerReplace, unregisterReplace } =
-  useLibrary();
+const {
+  open: openLibrary,
+  registerTarget,
+  unregisterTarget,
+  registerReplace,
+  unregisterReplace,
+  savePrompt,
+} = useLibrary();
 
 function promptText() {
   return promptField.value ? valueOf(promptField.value) : promptDraft.value;
@@ -1898,6 +1905,21 @@ function onPromptInput(event) {
   }
 
   writePrompt(value);
+}
+
+// 提示词框里按 Ctrl/⌘+Enter：把当前内容收藏进提示词库。
+// 输入框自己 stop 了冒泡，画布级快捷键收不到，所以在这里就地处理
+async function onPromptKeyDown(event) {
+  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  event.preventDefault();
+  const text = promptText();
+  if (!String(text || "").trim()) {
+    toast.error("提示词还是空的");
+    return;
+  }
+  const ok = await savePrompt(text);
+  if (ok) toast("已收藏到提示词库");
+  else toast.error("收藏失败，请稍后再试");
 }
 
 // 参数网格严格按字段定义里的顺序渲染。以前这里按类型重排（开关→下拉→其他→随机数），

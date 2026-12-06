@@ -318,12 +318,18 @@ let maskDirty = false;
 
 const hasStrokes = computed(() => strokes.value.length > 0);
 const hasMask = computed(() => maskStrokes.value.length > 0 || !!maskBase.value);
+// 当前图层能不能撤销 / 重做：蒙板模式和普通笔迹各有一套历史
+const canUndoEdit = computed(() =>
+  props.maskMode ? maskStrokes.value.length > 0 : strokes.value.length > 0
+);
+const canRedoEdit = computed(() =>
+  props.maskMode ? maskRedo.value.length > 0 : redoStack.value.length > 0
+);
 
 function emitEditState() {
-  const inMask = props.maskMode;
   emit("edit-state", {
-    canUndo: inMask ? maskStrokes.value.length > 0 : strokes.value.length > 0,
-    canRedo: inMask ? maskRedo.value.length > 0 : redoStack.value.length > 0,
+    canUndo: canUndoEdit.value,
+    canRedo: canRedoEdit.value,
     hasStrokes: hasStrokes.value,
     hasMask: hasMask.value,
   });
@@ -1022,6 +1028,8 @@ defineExpose({
   exporting,
   toggleFullscreen,
   exportFrame,
+  canUndoEdit,
+  canRedoEdit,
   undoEdit,
   redoEdit,
   clearEdit,

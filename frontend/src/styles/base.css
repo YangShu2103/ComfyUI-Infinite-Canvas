@@ -20,6 +20,8 @@
   --c-panel: #333333;
   --c-panel-2: #333333;
   --c-input-bg: #222222;
+  /* 面板内部的分区底色：比 surface 再深一档，用来把内容切成一块块 */
+  --c-inset: #0a0a0e;
   --accent-yellow: #f2ff59;
   --c-accent: var(--accent-yellow);
   --c-accent-ink: #f2ff59;
@@ -62,6 +64,8 @@ html[data-theme="light"] {
   --c-panel: #ffffff;
   --c-panel-2: #ffffff;
   --c-input-bg: #ffffff;
+  /* 面板内部的分区底色：亮色主题下压一档灰，和白色面板拉开层次 */
+  --c-inset: #eeedf2;
   --accent-yellow: #c6d300;
   --c-accent: #6f7a00;
   --c-accent-ink: #5f6900;

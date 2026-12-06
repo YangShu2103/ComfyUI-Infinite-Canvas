@@ -1,7 +1,20 @@
 <template>
   <div class="library-dock">
-    <!-- 右上角两个圆角 tab -->
+    <!-- 右上角圆角 tab：快捷键 / 提示词 / 资产库 / 日志 -->
     <div class="library-tabs">
+      <button
+        class="lib-tab"
+        :class="{ 'is-active': panel === 'shortcut' }"
+        type="button"
+        title="快捷键说明"
+        @click="toggle('shortcut')"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <rect x="2" y="6" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+          <path d="M6 10h1M10 10h1M14 10h1M18 10h.5M6 14h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        快捷键
+      </button>
       <button
         class="lib-tab"
         :class="{ 'is-active': panel === 'prompt' }"
@@ -63,12 +76,21 @@
       <section
         v-if="panel"
         class="library-panel"
-        :class="{ 'is-dragging': !!dragId, 'is-wide': panel === 'asset' }"
+        :class="{
+          'is-dragging': !!dragId,
+          'is-wide': panel === 'asset',
+          'is-shortcut': panel === 'shortcut',
+        }"
         @wheel.stop
         @mousedown.stop
       >
+        <!-- 快捷键说明：纯展示，不读写任何状态 -->
+        <template v-if="panel === 'shortcut'">
+          <ShortcutSheet :pinned="pinned" @toggle-pin="pinned = !pinned" @close="close" />
+        </template>
+
         <!-- 提示词 -->
-        <template v-if="panel === 'prompt'">
+        <template v-else-if="panel === 'prompt'">
           <header class="lib-head">
             <div class="lib-head-main">
               <button
@@ -652,8 +674,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, useLibrary } from "../composables/useLibrary.js";
 import { openDialog } from "../stores/dialogs.js";
 import { toast } from "../composables/useToast.js";
+import ShortcutSheet from "./ShortcutSheet.vue";
 
-const { panel, targetCount, toggle, close, insertPrompt, captureActive } = useLibrary();
+const { panel, targetCount, toggle, close, insertPrompt, captureActive, promptsVersion } =
+  useLibrary();
 
 // 销钉：开启后点击画布不收起面板，状态记在浏览器本地
 const PIN_KEY = "infinite-canvas:dock-pinned";
@@ -1788,6 +1812,12 @@ watch(category, () => {
   if (panel.value === "asset") loadAssets();
 });
 
+// 节点里按 Ctrl+Enter 收藏了一条：面板开着就立刻刷新列表，
+// 否则用户会以为没存进去
+watch(promptsVersion, () => {
+  if (panel.value === "prompt") loadPrompts();
+});
+
 async function loadPrompts() {
   try {
     const response = await fetch("/infinite_canvas/api/library/prompts");
@@ -2292,6 +2322,12 @@ function placePreview(width, height, ready) {
 /* 资产库改成上下布局后要更宽：左边分类树，右边素材网格 */
 .library-panel.is-wide {
   width: min(560px, 48vw);
+}
+
+/* 快捷键说明比资产库再宽一点：Windows 下 Ctrl 键帽更宽，
+   两列要留够说明文字的折行空间，否则会挤出孤字 */
+.library-panel.is-shortcut {
+  width: min(660px, 56vw);
 }
 
 .dock-enter-from,

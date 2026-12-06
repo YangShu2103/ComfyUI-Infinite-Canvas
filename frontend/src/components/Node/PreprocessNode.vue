@@ -272,7 +272,7 @@
           :readonly="!shot.workflow"
           spellcheck="false"
           @input="onShotPromptInput(shot, $event)"
-          @keydown.stop
+          @keydown.stop="onShotPromptKeyDown(shot, $event)"
         />
 
         <div class="pp-wf nodrag">
@@ -553,6 +553,7 @@ import NodeTitle from "./NodeTitle.vue";
 import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { FILE_ASSET_DRAG_TYPE, useLibrary } from "../../composables/useLibrary.js";
+import { toast } from "../../composables/useToast.js";
 import { resolutionSize } from "../../utils/bbox.js";
 
 const props = defineProps({
@@ -564,7 +565,7 @@ const props = defineProps({
 const graph = inject("canvasGraph");
 const flow = useVueFlow("demo");
 // @ / 触发：打开资产库 / 提示词面板，和普通节点的提示词框一致
-const { open: openLibrary } = useLibrary();
+const { open: openLibrary, savePrompt } = useLibrary();
 
 function renameNode(name) {
   graph?.renameNode?.(props.id, name);
@@ -800,6 +801,19 @@ function onShotPromptInput(shot, event) {
     return;
   }
   setShotPrompt(shot, el.value);
+}
+
+// Ctrl/⌘ + Enter：把这个镜头的提示词收藏进提示词库
+async function onShotPromptKeyDown(shot, event) {
+  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+  event.preventDefault();
+  if (!String(shot.prompt || "").trim()) {
+    toast.error("提示词还是空的");
+    return;
+  }
+  const ok = await savePrompt(shot.prompt);
+  if (ok) toast("已收藏到提示词库");
+  else toast.error("收藏失败，请稍后再试");
 }
 
 function removeShotMedia(shot, index) {

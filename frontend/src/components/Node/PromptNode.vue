@@ -103,6 +103,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import NodeTitle from "./NodeTitle.vue";
 import { useLibrary, PROMPT_DRAG_TYPE } from "../../composables/useLibrary";
+import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -112,7 +113,7 @@ const props = defineProps({
 
 const flow = useVueFlow("demo");
 const graph = inject("canvasGraph");
-const { open: openLibrary, registerTarget, unregisterTarget } = useLibrary();
+const { open: openLibrary, registerTarget, unregisterTarget, savePrompt } = useLibrary();
 
 const hovered = ref(false);
 // 节点名称：默认「文本n」，从提示词面板拖出来时用提示词标题
@@ -167,6 +168,21 @@ function onBodyKeyDown(event) {
   // 编辑时不要触发画布快捷键（删除节点等）
   event.stopPropagation();
   if (event.key === "Escape") bodyEl.value?.blur();
+  // Ctrl/⌘ + Enter：把这段文字直接收藏进提示词库，省掉开面板复制粘贴
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    collectPrompt();
+  }
+}
+
+async function collectPrompt() {
+  if (!String(props.data.text || "").trim()) {
+    toast.error("提示词还是空的");
+    return;
+  }
+  const ok = await savePrompt(props.data.text);
+  if (ok) toast("已收藏到提示词库");
+  else toast.error("收藏失败，请稍后再试");
 }
 
 // 提示词面板的写入目标：编辑中按光标插入，只是选中时追加到末尾

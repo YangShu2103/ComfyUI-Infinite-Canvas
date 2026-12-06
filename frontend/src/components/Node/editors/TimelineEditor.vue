@@ -387,6 +387,7 @@ import {
   newClipId,
   roundToFrame,
 } from "../../../utils/timeline";
+import { keyOf } from "../../../utils/keys.js";
 
 const props = defineProps({
   nodeId: { type: String, required: true },
@@ -2018,13 +2019,14 @@ function onFullscreenChange() {
 
 // 全屏浮层挂在 body 上，编辑器自身的按键收不到，单独监听
 function onFullscreenKey(event) {
-  if (event.key === "Escape") {
+  const key = keyOf(event);
+  if (key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     exitFullscreen();
     return;
   }
-  if (event.key === " ") {
+  if (key === " ") {
     event.preventDefault();
     event.stopPropagation();
     togglePlay();
@@ -2250,7 +2252,8 @@ function isTypingTarget(target) {
 
 function onKeyDown(event) {
   if (isTypingTarget(event.target)) return;
-  const key = event.key;
+  // 输入法开着时字母键的 event.key 会变成 Process，按物理键位取
+  const key = keyOf(event);
   if (key === "Delete" || key === "Backspace") {
     if (!selectedClip.value) return;
     event.preventDefault();

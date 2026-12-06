@@ -370,6 +370,7 @@
                         type="button"
                         class="edit-mini"
                         :disabled="!previewEdit.canUndo"
+                        title="撤销上一笔"
                         @click="previewRef?.undoEdit()"
                       >
                         撤销
@@ -378,14 +379,16 @@
                         type="button"
                         class="edit-mini"
                         :disabled="!previewEdit.canRedo"
+                        title="恢复刚撤销的那一笔"
                         @click="previewRef?.redoEdit()"
                       >
-                        重做
+                        恢复
                       </button>
                       <button
                         type="button"
                         class="edit-mini"
                         :disabled="maskMode ? !previewEdit.hasMask : !previewEdit.hasStrokes"
+                        title="清空当前图层的全部笔迹"
                         @click="previewRef?.clearEdit()"
                       >
                         清空
@@ -467,6 +470,7 @@ import ExpandEditor from "./editors/ExpandEditor.vue";
 import SplitEditor from "./editors/SplitEditor.vue";
 import MergeEditor from "./editors/MergeEditor.vue";
 import { saveBlob } from "../../utils/download";
+import { keyOf } from "../../utils/keys.js";
 import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
@@ -697,16 +701,16 @@ function isTypingTarget(target) {
 
 function onEditKeyDown(event) {
   if (!editing.value) return;
-  const key = String(event.key || "").toLowerCase();
+  const key = keyOf(event).toLowerCase();
 
   if (event.ctrlKey || event.metaKey) {
     if (key === "z") {
       shieldKey(event);
-      if (event.shiftKey) previewRef.value?.redoEdit();
-      else previewRef.value?.undoEdit();
+      if (event.shiftKey) requestRedo();
+      else requestUndo();
     } else if (key === "y") {
       shieldKey(event);
-      previewRef.value?.redoEdit();
+      requestRedo();
     } else if (key === "0") {
       // Ctrl/⌘+0：回到适应窗口
       shieldKey(event);
@@ -760,8 +764,28 @@ function onEditKeyDown(event) {
   }
 }
 
+// 撤销 / 恢复：没东西可退时给一句提示。
+// 否则按下去毫无反应，看起来像快捷键坏了（尤其是「恢复」——必须先撤销一笔才有内容）。
+// 能不能退直接问预览组件，不用父级那份异步同步过来的状态
+function requestUndo() {
+  if (!previewRef.value?.canUndoEdit) {
+    toast.info("没有可撤销的笔迹");
+    return;
+  }
+  previewRef.value?.undoEdit();
+}
+
+function requestRedo() {
+  if (!previewRef.value?.canRedoEdit) {
+    toast.info("没有可恢复的笔迹，先按 Ctrl/⌘+Z 撤销一笔");
+    return;
+  }
+  previewRef.value?.redoEdit();
+}
+
 function onEditKeyUp(event) {
-  if (event.key === " " || event.key === "Spacebar") spaceHand.value = false;
+  // 输入法截走空格时 key 也会变成 Process，这里同样按物理键位兜底
+  if (keyOf(event) === " ") spaceHand.value = false;
 }
 
 function onWindowBlur() {

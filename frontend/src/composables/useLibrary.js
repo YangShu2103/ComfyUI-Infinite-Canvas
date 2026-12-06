@@ -2,7 +2,7 @@ import { ref } from "vue";
 
 // 右上角「提示词 / 资产库 / 日志」面板与节点提示词框之间共享的状态
 // 模块级单例：App 挂面板，Node 只需要登记自己能接收提示词
-const panel = ref(null); // "prompt" | "asset" | "log" | null
+const panel = ref(null); // "shortcut" | "prompt" | "asset" | "log" | null
 // 面板打开（选中）的节点各自的写入通道：nodeId -> { insert(text, useCaret), isActive() }
 const targets = new Map();
 // 最近一次聚焦过的写入目标：面板里的点击会让输入框失焦，
@@ -13,6 +13,10 @@ const targetCount = ref(0);
 // 拖放替换通道：nodeId -> (text) => void。和插入通道分开登记，
 // 因为插入通道会"一次写给所有可接收节点"，替换只针对落点那一个
 const replaceTargets = new Map();
+
+// 提示词列表的版本号：节点里按 Ctrl/⌘+Enter 收藏后自增，
+// 已经打开的面板据此重新拉一次，不用关掉再开才看到新条目
+const promptsVersion = ref(0);
 
 // 从资产库拖进画布时用的私有类型，避免和系统文件、节点素材混淆
 export const FILE_ASSET_DRAG_TYPE = "application/x-infinite-canvas-file-asset";
@@ -118,9 +122,31 @@ export function useLibrary() {
     return "inserted";
   }
 
+  // 节点提示词框里按 Ctrl/⌘+Enter：把当前内容原样收藏进提示词库。
+  // 和面板底部那个「收藏」走同一个接口，区别只是名称按内容自动截一段
+  async function savePrompt(text) {
+    const content = String(text || "").trim();
+    if (!content) return false;
+    // 名称取正文开头（折叠空白、截 20 字），面板里还能再改名
+    const name = content.replace(/\s+/g, " ").slice(0, 20);
+    try {
+      const response = await fetch("/infinite_canvas/api/library/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, text: content, type: "通用" }),
+      });
+      if (!response.ok) return false;
+      promptsVersion.value += 1;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   return {
     panel,
     targetCount,
+    promptsVersion,
     open,
     close,
     toggle,
@@ -128,6 +154,7 @@ export function useLibrary() {
     unregisterTarget,
     captureActive,
     insertPrompt,
+    savePrompt,
     registerReplace,
     unregisterReplace,
     replacePromptText,
