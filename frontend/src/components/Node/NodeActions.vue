@@ -470,7 +470,7 @@ import ExpandEditor from "./editors/ExpandEditor.vue";
 import SplitEditor from "./editors/SplitEditor.vue";
 import MergeEditor from "./editors/MergeEditor.vue";
 import { saveBlob } from "../../utils/download";
-import { keyOf } from "../../utils/keys.js";
+import { matchShortcut } from "../../keymap.js";
 import { toast } from "../../composables/useToast.js";
 
 const props = defineProps({
@@ -699,23 +699,69 @@ function isTypingTarget(target) {
   return !["range", "checkbox", "radio", "button", "color", "file"].includes(type);
 }
 
+// 强度只在蒙板模式下有意义，抓手时也不调
+function stepMaskStrength(delta) {
+  if (!maskMode.value || editTool.value === "hand") return false;
+  maskStrength.value = Math.min(100, Math.max(1, maskStrength.value + delta));
+  return true;
+}
+
+// 快捷键只认动作 id，具体按哪个键由注册表（keymap.js）决定，用户可以在面板里改。
+// 返回 false 表示这次按键在当前上下文里不成立（比如没开蒙板时按 -），不吃掉事件
+function applyEditAction(id) {
+  switch (id) {
+    case "edit.undo":
+      requestUndo();
+      return true;
+    case "edit.redo":
+      requestRedo();
+      return true;
+    case "edit.resetView":
+      previewRef.value?.resetView();
+      return true;
+    case "edit.hand":
+      toggleHandTool();
+      return true;
+    case "edit.brush":
+      editTool.value = "brush";
+      return true;
+    case "edit.eraser":
+      editTool.value = "eraser";
+      return true;
+    case "edit.maskToggle":
+      maskMode.value = !maskMode.value;
+      return true;
+    case "edit.brushSmaller":
+      editSize.value = Math.min(160, Math.max(2, editSize.value - 2));
+      return true;
+    case "edit.brushBigger":
+      editSize.value = Math.min(160, Math.max(2, editSize.value + 2));
+      return true;
+    case "edit.maskWeaker":
+      return stepMaskStrength(-1);
+    case "edit.maskStronger":
+      return stepMaskStrength(1);
+    case "edit.maskWeakerBig":
+      return stepMaskStrength(-10);
+    case "edit.maskReset":
+      if (!maskMode.value) return false;
+      maskStrength.value = DEFAULT_MASK_STRENGTH;
+      return true;
+    case "edit.panHold":
+      spaceHand.value = true;
+      return true;
+    default:
+      return false;
+  }
+}
+
 function onEditKeyDown(event) {
   if (!editing.value) return;
-  const key = keyOf(event).toLowerCase();
 
+  // Ctrl/⌘ 组合先处理：焦点在输入框里也要能撤销
   if (event.ctrlKey || event.metaKey) {
-    if (key === "z") {
-      shieldKey(event);
-      if (event.shiftKey) requestRedo();
-      else requestUndo();
-    } else if (key === "y") {
-      shieldKey(event);
-      requestRedo();
-    } else if (key === "0") {
-      // Ctrl/⌘+0：回到适应窗口
-      shieldKey(event);
-      previewRef.value?.resetView();
-    }
+    const id = matchShortcut(event, "editor");
+    if (id && applyEditAction(id)) shieldKey(event);
     return;
   }
 
@@ -727,41 +773,9 @@ function onEditKeyDown(event) {
     event.target.blur();
   }
 
-  if (key === "h") {
-    shieldKey(event);
-    toggleHandTool();
-  } else if (key === "b") {
-    shieldKey(event);
-    editTool.value = "brush";
-  } else if (key === "e") {
-    shieldKey(event);
-    editTool.value = "eraser";
-  } else if (key === "q") {
-    shieldKey(event);
-    maskMode.value = !maskMode.value;
-  } else if (key === "[" || key === "]") {
-    shieldKey(event);
-    const next = editSize.value + (key === "]" ? 2 : -2);
-    editSize.value = Math.min(160, Math.max(2, next));
-  } else if (
-    (key === "-" || key === "=" || key === "+") &&
-    maskMode.value &&
-    editTool.value !== "hand"
-  ) {
-    // 蒙板模式下 -/= 调蒙板强度：1% 微调，Shift 10% 快调
-    shieldKey(event);
-    const step = event.shiftKey ? 10 : 1;
-    const delta = key === "-" ? -step : step;
-    maskStrength.value = Math.min(100, Math.max(1, maskStrength.value + delta));
-  } else if (key === "0" && !event.ctrlKey && !event.metaKey && maskMode.value) {
-    // 蒙板模式下单独按 0：强度回到默认（Ctrl/⌘+0 是「回到适应窗口」，不走这里）
-    shieldKey(event);
-    maskStrength.value = DEFAULT_MASK_STRENGTH;
-  } else if (key === " " || key === "spacebar") {
-    // 按住空格临时抓手
-    shieldKey(event);
-    spaceHand.value = true;
-  }
+  const id = matchShortcut(event, "editor");
+  if (!id) return;
+  if (applyEditAction(id)) shieldKey(event);
 }
 
 // 撤销 / 恢复：没东西可退时给一句提示。
@@ -784,8 +798,8 @@ function requestRedo() {
 }
 
 function onEditKeyUp(event) {
-  // 输入法截走空格时 key 也会变成 Process，这里同样按物理键位兜底
-  if (keyOf(event) === " ") spaceHand.value = false;
+  // 临时抓手松开就恢复。跟着同一个绑定走，用户改键后依然对得上
+  if (matchShortcut(event, "editor") === "edit.panHold") spaceHand.value = false;
 }
 
 function onWindowBlur() {

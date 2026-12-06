@@ -24,6 +24,9 @@
         </button>
         <span class="sc-title">快捷键</span>
         <span class="sc-count">{{ total }} 个</span>
+        <button v-if="hasCustom" class="sc-reset-all" type="button" @click="resetAll">
+          恢复默认
+        </button>
       </div>
       <!-- 平台切换：默认 Windows（多数用户），可切到 Mac 核对键位 -->
       <div class="sc-plat" role="group" aria-label="键位平台">
@@ -76,24 +79,66 @@
             <span v-if="group.hint" class="sc-group-hint">{{ group.hint }}</span>
           </h4>
           <ul class="sc-list">
-            <li v-for="(item, i) in group.items" :key="`${group.id}-${i}`" class="sc-item">
-              <span class="sc-keys">
-                <template v-for="(token, k) in item.keys" :key="k">
+            <li
+              v-for="(item, i) in group.items"
+              :key="item.id || `${group.id}-${i}`"
+              class="sc-item"
+            >
+              <!-- 可改的动作：整组键帽是一个按钮，点一下进入录制 -->
+              <button
+                v-if="item.bindable"
+                class="sc-combo"
+                :class="{
+                  'is-recording': recordingId === item.id,
+                  'is-custom': isCustomized(item.id),
+                }"
+                type="button"
+                :title="
+                  recordingId === item.id
+                    ? '按 Esc 取消，Backspace 恢复默认'
+                    : '点击改键'
+                "
+                @click="startRecord(item)"
+              >
+                <template v-if="recordingId === item.id">
+                  <kbd class="sc-key is-live">按键…</kbd>
+                </template>
+                <template v-else>
+                  <template v-for="(token, k) in item.shown[0]" :key="k">
+                    <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
+                    <span v-if="k < item.shown[0].length - 1" class="sc-plus">+</span>
+                  </template>
+                </template>
+              </button>
+              <span v-else class="sc-combo is-static">
+                <template v-for="(token, k) in item.shown[0]" :key="k">
                   <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
-                  <span v-if="k < item.keys.length - 1" class="sc-plus">+</span>
+                  <span v-if="k < item.shown[0].length - 1" class="sc-plus">+</span>
                 </template>
               </span>
-              <!-- 同义键紧跟在主键后面，再跟说明：Delete / Backspace  删除选中节点 -->
-              <span v-if="item.alt" class="sc-alt">
+
+              <!-- 备选键紧跟在主键后面：Ctrl+Shift+Z / Ctrl+Y -->
+              <span v-for="(combo, ci2) in item.shown.slice(1)" :key="ci2" class="sc-alt">
                 <span class="sc-alt-sep">/</span>
                 <span class="sc-keys">
-                  <template v-for="(token, k) in item.alt" :key="k">
+                  <template v-for="(token, k) in combo" :key="k">
                     <kbd class="sc-key">{{ keyLabel(token, platform) }}</kbd>
-                    <span v-if="k < item.alt.length - 1" class="sc-plus">+</span>
+                    <span v-if="k < combo.length - 1" class="sc-plus">+</span>
                   </template>
                 </span>
               </span>
+
               <span class="sc-label">{{ item.label }}</span>
+
+              <button
+                v-if="item.bindable && isCustomized(item.id)"
+                class="sc-reset"
+                type="button"
+                title="恢复这一条的默认键位"
+                @click.stop="resetItem(item)"
+              >
+                ↺
+              </button>
             </li>
           </ul>
         </section>
@@ -101,14 +146,29 @@
     </div>
 
     <footer class="sc-foot">
-      输入框里打字时不会触发画布快捷键；不同编辑器的同名键各管各的
+      <span v-if="recordError" class="sc-error">{{ recordError }}</span>
+      <span v-else-if="recordingId" class="sc-tip">
+        按下要绑定的键，Esc 取消，Backspace 恢复默认
+      </span>
+      <span v-else class="sc-tip">
+        点键帽可以改键；输入框里打字时不会触发画布快捷键
+      </span>
     </footer>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { SHORTCUT_GROUPS, keyLabel } from "../shortcuts";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { keyLabel, SHORTCUT_GROUPS } from "../shortcuts";
+import {
+  comboFromEvent,
+  effectiveCombos,
+  hasCustom,
+  isCustomized,
+  resetAllCombos,
+  resetCombo,
+  setCombo,
+} from "../keymap.js";
 
 const props = defineProps({
   // 面板是否常驻：状态由 LibraryDock 统一持有，这里只负责显示和请求切换
@@ -125,9 +185,16 @@ const PLATFORMS = [
 
 const platform = ref("win");
 
-const groups = SHORTCUT_GROUPS;
+// 注册表 + 用户覆盖 = 实际显示的键位。改键后这里会自动重算
+const groups = computed(() =>
+  SHORTCUT_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.map((item) => ({ ...item, shown: effectiveCombos(item) })),
+  }))
+);
+
 const total = computed(() =>
-  groups.reduce((sum, group) => sum + group.items.length, 0)
+  groups.value.reduce((sum, group) => sum + group.items.length, 0)
 );
 
 const bodyEl = ref(null);
@@ -147,22 +214,23 @@ function measureGroups() {
 }
 
 onMounted(() => nextTick(measureGroups));
-// 切平台会换键帽文案，宽度变化会引起折行，高度得重新量
+// 切平台会换键帽文案，改键会换键帽数量，宽度变化都可能引起折行，高度得重新量
 watch(platform, () => nextTick(measureGroups));
 
 // 分列：primary 分组固定进左列并按原顺序排在最前（用户指定的常用几组），
 // 其余分组依次放进当前较矮的一列，两列才会等高、不留大块空白。
 // 实测高度还没拿到时（首帧）先按条目数估一个，避免闪一下再跳。
 const columns = computed(() => {
+  const list = groups.value;
   const measured = heights.value;
-  const ready = groups.every((group) => measured[group.id]);
+  const ready = list.every((group) => measured[group.id]);
   const weightOf = (group) =>
     ready ? measured[group.id] : group.items.length * 26 + 40;
   const left = [];
   const right = [];
   let leftH = 0;
   let rightH = 0;
-  for (const group of groups) {
+  for (const group of list) {
     if (group.primary || leftH <= rightH) {
       left.push(group);
       leftH += weightOf(group);
@@ -172,6 +240,77 @@ const columns = computed(() => {
     }
   }
   return [left, right];
+});
+
+// ---------------------------------------------------------------- 改键
+
+const recordingId = ref("");
+const recordError = ref("");
+
+function startRecord(item) {
+  if (!item.bindable) return;
+  if (recordingId.value === item.id) {
+    cancelRecord();
+    return;
+  }
+  recordError.value = "";
+  recordingId.value = item.id;
+  window.addEventListener("keydown", onRecordKey, true);
+}
+
+function cancelRecord() {
+  recordingId.value = "";
+  recordError.value = "";
+  window.removeEventListener("keydown", onRecordKey, true);
+}
+
+function onRecordKey(event) {
+  if (!recordingId.value) return;
+  // 录制期间独占键盘：既不让画布收到，也不让浏览器执行默认动作
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+
+  if (event.key === "Escape") {
+    cancelRecord();
+    return;
+  }
+  // Backspace / Delete 当作「恢复这一条的默认键位」
+  if (event.key === "Backspace" || event.key === "Delete") {
+    const id = recordingId.value;
+    cancelRecord();
+    resetCombo(id);
+    nextTick(measureGroups);
+    return;
+  }
+
+  const combo = comboFromEvent(event);
+  // 只按了修饰键（Ctrl / Shift 等），继续等真正的键
+  if (!combo) return;
+
+  const result = setCombo(recordingId.value, combo);
+  if (!result.ok) {
+    recordError.value = result.error;
+    return;
+  }
+  cancelRecord();
+  nextTick(measureGroups);
+}
+
+function resetItem(item) {
+  if (!item.id) return;
+  resetCombo(item.id);
+  nextTick(measureGroups);
+}
+
+function resetAll() {
+  resetAllCombos();
+  cancelRecord();
+  nextTick(measureGroups);
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onRecordKey, true);
 });
 </script>
 
@@ -238,6 +377,25 @@ const columns = computed(() => {
   font-size: 11px;
   color: var(--c-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* 有改动时才出现的全局复位 */
+.sc-reset-all {
+  margin-left: 2px;
+  padding: 2px 7px;
+  border: 1px solid var(--c-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.sc-reset-all:hover {
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
 }
 
 /* 平台切换：两段式小控件，比下拉更直接 */
@@ -355,6 +513,43 @@ const columns = computed(() => {
   line-height: 1.5;
 }
 
+/* 键帽组：可改的是一个按钮，不可改的是同样排版的静态块 */
+.sc-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  color: inherit;
+}
+
+.sc-combo.is-static {
+  cursor: default;
+}
+
+button.sc-combo {
+  border-radius: 6px;
+  cursor: pointer;
+  outline: 1px dashed transparent;
+  outline-offset: 2px;
+}
+
+button.sc-combo:hover {
+  outline-color: var(--c-border-strong);
+}
+
+button.sc-combo.is-custom .sc-key {
+  border-color: color-mix(in srgb, var(--accent-yellow) 55%, transparent);
+  color: var(--accent-yellow);
+}
+
+button.sc-combo.is-recording {
+  outline-color: var(--accent-yellow);
+}
+
 .sc-keys {
   display: inline-flex;
   align-items: center;
@@ -378,6 +573,24 @@ const columns = computed(() => {
   font-size: 11px;
   line-height: 1;
   white-space: nowrap;
+}
+
+/* 录制中：键帽换成提示文字，用虚线告诉用户这里正在等按键 */
+.sc-key.is-live {
+  min-width: 46px;
+  border-style: dashed;
+  color: var(--accent-yellow);
+  animation: sc-blink 1s ease-in-out infinite;
+}
+
+@keyframes sc-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .sc-plus {
@@ -414,9 +627,25 @@ const columns = computed(() => {
   font-size: 10px;
 }
 
-.sc-alt-text {
+/* 单条复位：只在改过的条目上出现，不占常态版面 */
+.sc-reset {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
   color: var(--c-muted);
-  font-size: 11px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sc-reset:hover {
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
 }
 
 .sc-foot {
@@ -426,5 +655,13 @@ const columns = computed(() => {
   color: var(--c-muted);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.sc-tip {
+  color: var(--c-muted);
+}
+
+.sc-error {
+  color: var(--status-danger, #e5484d);
 }
 </style>
