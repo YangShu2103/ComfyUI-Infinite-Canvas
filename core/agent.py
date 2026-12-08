@@ -37,6 +37,11 @@ def _new_session():
         "name": "新对话",
         "created": now,
         "updated": now,
+        # 这条会话上一次用的连接 / 模型：切换会话时前端按它恢复选择
+        "provider": "",
+        "model": "",
+        # 思考强度（连接里自定义的可选值之一）：输入框上方随时可切
+        "thinking": "",
         "messages": [],
     }
 
@@ -62,6 +67,8 @@ def _list_sessions():
                 "created": int(data.get("created") or 0),
                 "updated": int(data.get("updated") or os.path.getmtime(path)),
                 "count": len(data.get("messages") or []),
+                "provider": str(data.get("provider") or ""),
+                "model": str(data.get("model") or ""),
             }
         )
     items.sort(key=lambda item: item["updated"], reverse=True)

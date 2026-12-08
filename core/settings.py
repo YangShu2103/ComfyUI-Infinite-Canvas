@@ -42,26 +42,157 @@ def _clamp_int(value, low, high, default):
     return min(max(number, low), high)
 
 
+# AI 助手的默认连接：第一次用的时候至少有一个可选的模型
+_AGENT_DEFAULT_PROVIDER = {
+    "id": "default",
+    "name": "通义千问",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key": "",
+    "models": ["qwen-plus"],
+    # 思考模式是模型级属性（同一个连接下可能既有推理模型又有非推理模型）：
+    # 这里列出要发 enable_thinking 的模型名，空列表 = 全部走模型默认
+    "thinking_models": [],
+    # 视觉能力开关：开启后带图消息自动改用视觉模型（同一 key / 端点）
+    "vision": False,
+    # 上下文轮数：发给上游的历史消息轮数（1 轮 = user + assistant）
+    "context_turns": 10,
+    # 模型上下文长度（K tokens）：装填历史时的硬上限
+    "context_tokens": 128,
+    # ---------------- 高级参数：0 / 空 = 不传，完全用服务商默认 ----------------
+    # 输出上限（tokens），0 = 不传
+    "max_tokens": 0,
+    # 工具调用轮数上限（一次提问里模型最多连续调几轮工具）
+    "tool_rounds": 8,
+    # 采样参数，None = 不传
+    "temperature": None,
+    "top_p": None,
+    "top_k": 0,
+    # 思考模式：参数名（支持点号嵌套，如 reasoning.effort）+ 可选值 + 默认值。
+    # 值里写 default 表示「不发这个参数，走上游默认」。
+    # 哪些模型会带这个参数由 thinking_models 决定。
+    "thinking_param": "enable_thinking",
+    "thinking_values": ["true", "false"],
+    "thinking_default": "true",
+}
+
+
+def _clamp_float(value, low, high):
+    """浮点参数：脏值 / 空串 / NaN 一律当成「没填」，返回 None 表示不传"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return min(max(number, low), high)
+
+
+def _clean_models(raw):
+    """模型名列表：去空、去重、限长；顺序保留，第一个当这个连接的默认模型"""
+    models = []
+    for item in raw if isinstance(raw, list) else []:
+        name = str(item or "").strip()[:120]
+        if name and name not in models:
+            models.append(name)
+    return models[:100]
+
+
+def _clean_provider(raw, index=0):
+    """单个连接（服务商）：一套 base_url / api_key，下挂多个模型名，同一把 key 只存一份"""
+    if not isinstance(raw, dict):
+        return None
+    models = _clean_models(raw.get("models"))
+    # 旧版本只有单个 model 字段：迁进来补成列表第一项，不丢原来选的模型
+    legacy = str(raw.get("model") or "").strip()[:120]
+    if legacy and legacy not in models:
+        models.insert(0, legacy)
+    provider_id = str(raw.get("id") or "").strip()[:40] or f"p{index + 1}"
+    name = str(raw.get("name") or "").strip()[:40]
+    # 思考模式：老配置只有连接级 thinking 布尔，升级时摊到这个连接下的所有模型，
+    # 行为和原来完全一致；之后由用户在模型上逐个开 / 关
+    thinking_models = raw.get("thinking_models")
+    if isinstance(thinking_models, list):
+        thinking_models = [item for item in _clean_models(thinking_models) if item in models]
+    elif raw.get("thinking"):
+        thinking_models = list(models)
+    else:
+        thinking_models = []
+    # 思考参数名 / 可选值：默认值必须落在可选值里，否则退回第一个
+    thinking_param = str(raw.get("thinking_param") or "enable_thinking").strip()[:60]
+    thinking_values = _clean_models(raw.get("thinking_values")) or ["true", "false"]
+    thinking_default = str(raw.get("thinking_default") or "").strip()[:120]
+    if thinking_default not in thinking_values:
+        thinking_default = thinking_values[0]
+    return {
+        "id": provider_id,
+        "name": name or (models[0] if models else provider_id),
+        "base_url": str(raw.get("base_url") or "").strip().rstrip("/")[:400],
+        # api_key 原样保留（可能是 enc:v1: 密文，加密在 routes 层做）
+        "api_key": str(raw.get("api_key") or ""),
+        "models": models,
+        "thinking_models": thinking_models,
+        "vision": bool(raw.get("vision")),
+        "context_turns": _clamp_int(raw.get("context_turns"), 1, 50, 10),
+        "context_tokens": _clamp_int(raw.get("context_tokens"), 4, 2048, 128),
+        # 高级参数：填了才发，没填就是服务商默认
+        "max_tokens": _clamp_int(raw.get("max_tokens"), 0, 200000, 0),
+        "tool_rounds": _clamp_int(raw.get("tool_rounds"), 1, 50, 8),
+        "temperature": _clamp_float(raw.get("temperature"), 0.0, 2.0),
+        "top_p": _clamp_float(raw.get("top_p"), 0.0, 1.0),
+        "top_k": _clamp_int(raw.get("top_k"), 0, 100, 0),
+        "thinking_param": thinking_param or "enable_thinking",
+        "thinking_values": thinking_values,
+        "thinking_default": thinking_default,
+    }
+
+
+def _clean_agent(raw):
+    """规范化成 {providers: [...], default: {provider, model}}。
+
+    旧版本存的是一份扁平配置（base_url / api_key / model / thinking …），
+    这里把它当成一个 id=default 的连接读出来：密文原样保留，
+    升级不丢 key，用户也不用把 key 再填一遍。
+    """
+    providers = []
+    items = raw.get("providers") if isinstance(raw, dict) else None
+    if isinstance(items, list):
+        for index, item in enumerate(items[:20]):
+            provider = _clean_provider(item, index)
+            if provider is None:
+                continue
+            # id 撞了（前端新建连接时按时间戳生成，理论上不会撞）：补后缀，别丢配置
+            if any(exist["id"] == provider["id"] for exist in providers):
+                provider["id"] = f"{provider['id']}-{index + 1}"
+            providers.append(provider)
+    elif isinstance(raw, dict) and raw:
+        legacy = _clean_provider(dict(raw, id="default"), 0)
+        if legacy and (legacy["base_url"] or legacy["api_key"] or legacy["models"]):
+            providers.append(legacy)
+    if not providers:
+        providers = [dict(_AGENT_DEFAULT_PROVIDER, models=list(_AGENT_DEFAULT_PROVIDER["models"]))]
+    wanted = raw.get("default") if isinstance(raw, dict) else None
+    pick = {"provider": "", "model": ""}
+    if isinstance(wanted, dict):
+        pick["provider"] = str(wanted.get("provider") or "").strip()[:40]
+        pick["model"] = str(wanted.get("model") or "").strip()[:120]
+    by_id = {provider["id"]: provider for provider in providers}
+    # 默认指向的连接 / 模型被删了：退回第一个连接的第一个模型，别留一个悬空默认值
+    if pick["provider"] not in by_id:
+        pick["provider"] = providers[0]["id"]
+    models = by_id[pick["provider"]]["models"]
+    if pick["model"] not in models:
+        pick["model"] = models[0] if models else ""
+    return {"providers": providers, "default": pick}
+
+
 def _load_settings():
     settings = {
         "comfy_address": "",
         "workflow_order": [],
         "fab_position": None,
         "keymap": {"ts": 0, "overrides": {}},
-        # AI 助手：OpenAI 兼容协议的服务配置（默认通义 DashScope）
-        "agent": {
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "api_key": "",
-            "model": "qwen-plus",
-            # 思考模式：qwen 商业版支持，开启后上游返回 reasoning_content
-            "thinking": False,
-            # 上下文轮数：发给上游的历史消息轮数（1 轮 = user + assistant）
-            "context_turns": 10,
-            # 模型上下文长度（K tokens）：装填历史时的硬上限
-            "context_tokens": 128,
-            # 视觉能力开关：开启后带图消息自动改用视觉模型（同一 key / 端点）
-            "vision": False,
-        },
+        # AI 助手：多套服务商连接 + 默认模型（见 _clean_agent）
+        "agent": _clean_agent(None),
     }
     path = _settings_path()
     if os.path.isfile(path):
@@ -76,17 +207,7 @@ def _load_settings():
             if isinstance(order, list):
                 settings["workflow_order"] = [str(name) for name in order if name]
             settings["keymap"] = _clean_keymap(data.get("keymap"))
-            agent = data.get("agent")
-            if isinstance(agent, dict):
-                settings["agent"] = {
-                    "base_url": str(agent.get("base_url", "") or "").strip(),
-                    "api_key": str(agent.get("api_key", "") or ""),
-                    "model": str(agent.get("model", "") or "").strip(),
-                    "thinking": bool(agent.get("thinking")),
-                    "context_turns": _clamp_int(agent.get("context_turns"), 1, 50, 10),
-                    "context_tokens": _clamp_int(agent.get("context_tokens"), 4, 2048, 128),
-                    "vision": bool(agent.get("vision")),
-                }
+            settings["agent"] = _clean_agent(data.get("agent"))
             fab = data.get("fab_position")
             if isinstance(fab, dict):
                 try:
@@ -111,7 +232,7 @@ def _save_settings(address=None, workflow_order=None, fab_position=None, keymap=
     if keymap is not None:
         settings["keymap"] = _clean_keymap(keymap)
     if agent is not None:
-        settings["agent"] = agent
+        settings["agent"] = _clean_agent(agent)
     os.makedirs(_data_dir(), exist_ok=True)
     with open(_settings_path(), "w", encoding="utf-8") as handle:
         json.dump(settings, handle, ensure_ascii=False, indent=2)

@@ -12,7 +12,7 @@ from .settings import (
 )
 from .agent import (
     list_sessions, create_session, get_session, save_session, delete_session,
-    get_agent_config, save_agent_config, agent_chat, agent_tool_result,
+    get_agent_config, save_agent_config, list_models, agent_chat, agent_tool_result,
     save_canvas_snapshot, get_canvas_snapshot,
 )
 from .workflows import (
@@ -54,6 +54,7 @@ def register(app):
             web.post(f"{API_PREFIX}/keymap", save_keymap),
             web.get(f"{API_PREFIX}/agent/config", get_agent_config),
             web.post(f"{API_PREFIX}/agent/config", save_agent_config),
+            web.post(f"{API_PREFIX}/agent/models", list_models),
             web.post(f"{API_PREFIX}/agent/chat", agent_chat),
             web.post(f"{API_PREFIX}/agent/tool-result", agent_tool_result),
             web.get(f"{API_PREFIX}/agent/sessions", list_sessions),

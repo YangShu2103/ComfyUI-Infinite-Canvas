@@ -1,4 +1,7 @@
 <template>
+  <!-- 遮罩：弹窗开着时盖住画布和所有面板，画布上的东西点不到、拖不动；
+       点遮罩不关弹窗（表单里可能有没保存的改动），Esc / 右上角关闭 -->
+  <div class="float-mask" aria-hidden="true" />
   <div class="float-window" role="dialog" :aria-label="title" :style="{ width, height }">
     <header class="float-head">
       <span class="float-title">{{ title }}</span>
@@ -39,6 +42,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEsc));
 </script>
 
 <style scoped>
+/* 遮罩层：18 在画布 / 面板（≤15）之上、窗口（20）之下，
+   把下层全部挡住——弹窗开着时不能再去点、拖、滚画布 */
+.float-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  background: color-mix(in srgb, #000 52%, transparent);
+}
+
 .float-window {
   position: fixed;
   left: 50%;

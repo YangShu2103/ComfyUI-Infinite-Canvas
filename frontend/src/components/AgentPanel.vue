@@ -82,11 +82,10 @@
         </button>
         <button
           class="ap-icon"
-          :class="{ 'is-on': configOpen }"
           type="button"
-          title="服务设置"
-          aria-label="服务设置"
-          @click="configOpen = !configOpen"
+          title="模型配置"
+          aria-label="模型配置"
+          @click="openSettings"
         >
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
             <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8" />
@@ -107,129 +106,6 @@
         </button>
       </div>
     </header>
-
-    <!-- 服务设置：key 只存服务端，前端只显示是否已配置 -->
-    <Transition name="ap-fade">
-      <div v-if="configOpen" class="ap-config">
-        <div class="ap-cfg-row">
-          <span class="ap-cfg-label">API Key</span>
-          <!-- 后端只回加密后的值（enc:v1:…），默认用圆点遮住；点右边的眼睛可以看
-               里面到底是什么。真要换 key 直接点进来输入，聚焦时会全选，不会拼在密文里 -->
-          <div class="ap-cfg-key">
-            <input
-              v-model="cfg.key"
-              class="ap-cfg-input"
-              :type="keyVisible ? 'text' : 'password'"
-              name="ic-agent-key"
-              :autocomplete="keyVisible ? 'off' : 'new-password'"
-              spellcheck="false"
-              data-lpignore="true"
-              :placeholder="cfg.hasKey ? '已配置，留空则不修改' : 'sk-…'"
-              @focus="selectKeyOnFocus"
-            />
-            <button
-              class="ap-cfg-eye"
-              :class="{ 'is-on': keyVisible }"
-              type="button"
-              :title="keyVisible ? '隐藏' : '显示'"
-              :aria-label="keyVisible ? '隐藏 API Key' : '显示 API Key'"
-              @click="keyVisible = !keyVisible"
-            >
-              <svg
-                v-if="keyVisible"
-                viewBox="0 0 24 24"
-                width="14"
-                height="14"
-                aria-hidden="true"
-              >
-                <path
-                  d="M4 4l16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                />
-                <path
-                  d="M10.2 5.9A9.9 9.9 0 0 1 12 5.7c6 0 9.5 6.3 9.5 6.3a17.5 17.5 0 0 1-2.9 3.6M6.6 7.8A17.3 17.3 0 0 0 2.5 12s3.5 6.3 9.5 6.3a9.7 9.7 0 0 0 3.3-.6"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M9.9 9.9a3 3 0 0 0 4.2 4.2"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-                <path
-                  d="M2.5 12S6 5.7 12 5.7 21.5 12 21.5 12 18 18.3 12 18.3 2.5 12 2.5 12z"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linejoin="round"
-                />
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="3"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                />
-              </svg>
-            </button>
-          </div>
-        </div>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">Base URL</span>
-          <input v-model="cfg.baseUrl" class="ap-cfg-input" type="text" placeholder="https://…/v1" />
-        </label>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">模型</span>
-          <input v-model="cfg.model" class="ap-cfg-input" type="text" placeholder="qwen-plus" />
-        </label>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">思考模式</span>
-          <input v-model="cfg.thinking" class="ap-cfg-switch" type="checkbox" />
-          <span class="ap-cfg-note">仅部分模型支持（如 qwen 商业版）</span>
-        </label>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">上下文</span>
-          <select v-model.number="cfg.contextTurns" class="ap-cfg-input ap-cfg-select">
-            <option v-for="n in [5, 10, 20, 30, 50]" :key="n" :value="n">最近 {{ n }} 轮</option>
-          </select>
-        </label>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">模型上下文</span>
-          <input
-            v-model.number="cfg.contextTokens"
-            class="ap-cfg-input"
-            type="number"
-            min="4"
-            max="2048"
-            step="4"
-            placeholder="128"
-          />
-          <span class="ap-cfg-note">K tokens</span>
-        </label>
-        <label class="ap-cfg-row">
-          <span class="ap-cfg-label">看图能力</span>
-          <input v-model="cfg.vision" class="ap-cfg-switch" type="checkbox" />
-          <span class="ap-cfg-note">开启后图片随消息发给当前模型（需模型支持视觉）</span>
-        </label>
-        <div class="ap-cfg-foot">
-          <span v-if="cfgMsg" class="ap-cfg-msg">{{ cfgMsg }}</span>
-          <button class="ap-cfg-save" type="button" :disabled="cfgSaving" @click="saveConfig">
-            保存
-          </button>
-        </div>
-      </div>
-    </Transition>
 
     <div class="ap-main">
       <div ref="bodyEl" class="ap-body" @scroll.passive="onBodyScroll">
@@ -460,6 +336,8 @@
           </div>
           <pre v-for="(text, ti) in res.texts" :key="`t${ti}`" class="ap-gen-text">{{ text }}</pre>
         </div>
+        <!-- 这条回复是哪个模型答的：切换模型后历史里仍标着当时那个 -->
+        <div v-if="msg.role === 'assistant' && msg.model" class="ap-msg-model">{{ msg.model }}</div>
       </div>
       </div>
 
@@ -669,10 +547,109 @@
                 </div>
               </Transition>
             </div>
-            <!-- 模型名：点开就是服务设置，以后多套配置在这里换成下拉 -->
-            <button class="ap-model" type="button" title="模型设置" @click="configOpen = true">
-              <span class="ap-model-name">{{ cfg.model || "未配置模型" }}</span>
-            </button>
+            <!-- 模型切换：按连接分组列出配置过的模型，改完立刻对后续消息生效 -->
+            <div class="ap-msw">
+              <button
+                class="ap-model"
+                :class="{ 'is-on': modelMenuOpen }"
+                type="button"
+                title="切换模型（右键 / 齿轮打开模型配置）"
+                @click.stop="toggleModelMenu()"
+                @contextmenu.prevent.stop="openSettings"
+              >
+                <span class="ap-model-name">{{ currentModel || "未配置模型" }}</span>
+                <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
+                  <path
+                    d="M6 9l6 6 6-6"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <Transition name="ap-pop">
+                <div v-if="modelMenuOpen" class="ap-msw-pop" @click.stop>
+                  <input
+                    v-model="modelQuery"
+                    class="ap-msw-search"
+                    type="text"
+                    placeholder="搜索模型"
+                    spellcheck="false"
+                    @keydown.stop
+                  />
+                  <div class="ap-msw-list">
+                    <div v-for="p in filteredProviders" :key="p.id" class="ap-msw-group">
+                      <div class="ap-msw-group-name">{{ p.name || p.id }}</div>
+                      <button
+                        v-for="m in filteredModels(p)"
+                        :key="m"
+                        class="ap-msw-item"
+                        :class="{ 'is-active': p.id === currentProvider && m === currentModel }"
+                        type="button"
+                        :title="m"
+                        @click="pickModel(p.id, m)"
+                        @mouseenter="openThinkTip($event, p.id, m)"
+                        @mouseleave="closeThinkTipSoon"
+                      >
+                        <span class="ap-msw-item-name">{{ m }}</span>
+                        <!-- 开了思考的模型：右侧小箭头提示「悬停还有东西」 -->
+                        <svg
+                          v-if="thinkingEnabled(p.id, m)"
+                          class="ap-msw-item-more"
+                          viewBox="0 0 24 24"
+                          width="11"
+                          height="11"
+                          aria-hidden="true"
+                        >
+                          <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div v-if="!providers.length" class="ap-msw-none">
+                      还没有配置模型，点下面「管理模型配置」加一个连接
+                    </div>
+                    <div v-else-if="!filteredProviders.length" class="ap-msw-none">没有匹配的模型</div>
+                  </div>
+                  <button class="ap-msw-more" type="button" @click="openSettings">
+                    管理模型配置…
+                  </button>
+                </div>
+              </Transition>
+            </div>
+            <!-- 思考强度气泡：悬停模型行时在右侧弹出，用 Teleport + fixed 定位，
+                 列表滚动不会把它裁掉 -->
+            <Teleport to="body">
+              <Transition name="ap-fade">
+                <div
+                  v-if="thinkTip.open"
+                  class="ap-think-tip"
+                  :style="{ left: thinkTip.x + 'px', top: thinkTip.y + 'px' }"
+                  @mouseenter="keepThinkTip"
+                  @mouseleave="closeThinkTipSoon"
+                  @click.stop
+                >
+                  <div class="ap-think-tip-head">
+                    <span class="ap-think-tip-title">思考强度</span>
+                    <span class="ap-think-tip-model">{{ thinkTip.model }}</span>
+                  </div>
+                  <div class="ap-think-tip-row">
+                    <button
+                      v-for="level in thinkTipLevels"
+                      :key="level"
+                      class="ap-think-tip-level"
+                      :class="{ 'is-active': level === thinkTipLevel }"
+                      type="button"
+                      @click="pickThinkingFor(level)"
+                    >
+                      {{ level === "default" ? "默认" : level }}
+                    </button>
+                  </div>
+                  <div class="ap-think-tip-note">只影响这条对话后续的消息，历史不变</div>
+                </div>
+              </Transition>
+            </Teleport>
             <button
               v-if="streaming"
               class="ap-send"
@@ -756,7 +733,17 @@ import {
   flushMessages,
   viewUrlOf,
   thumbUrlOf,
+  providers,
+  currentProvider,
+  currentModel,
+  loadAgentConfig,
+  providerById,
+  setModel,
+  currentThinking,
+  thinkingEnabled,
+  setThinking,
 } from "../composables/useAgent.js";
+import { openDialog } from "../stores/dialogs.js";
 // 拖产物进画布复用资产库那套私有类型：画布那边已经有「落空白处建节点 /
 // 落节点上追加素材」的分支，这里只管把引用塞进去，不重复实现投放逻辑
 import { FILE_ASSET_DRAG_TYPE } from "../composables/useLibrary.js";
@@ -787,12 +774,14 @@ function startNewSession() {
   newSession();
 }
 
-// 点面板其他地方时收起会话下拉 / 加号菜单 / 用量浮层
+// 点面板其他地方时收起会话下拉 / 加号菜单 / 用量浮层 / 模型菜单
 function onDocPointerDown(event) {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest(".ap-sessions")) sessionsOpen.value = false;
   if (!event.target.closest(".ap-plus-wrap") && !event.target.closest(".ap-plus-menu")) plusOpen.value = false;
   if (!event.target.closest(".ap-usage") && !event.target.closest(".ap-usage-pop")) usageOpen.value = false;
+  // 思考强度气泡是 Teleport 到 body 的，不在 .ap-msw 里，得单独放行
+  if (!event.target.closest(".ap-msw") && !event.target.closest(".ap-think-tip")) closeModelMenu();
 }
 
 // ---------------------------------------------------------------- 附件（图片 / 视频 / 音频）
@@ -963,28 +952,115 @@ async function uploadAttachment(file, att) {
   }
 }
 
-// ---------------------------------------------------------------- 服务设置
-// key 只存在服务端 canvas_settings.json，这里拿不到明文，留空表示不修改
-const configOpen = ref(false);
-const cfg = reactive({
-  key: "",
-  baseUrl: "",
-  model: "",
-  hasKey: false,
-  thinking: false,
-  contextTurns: 10,
-  contextTokens: 128,
-  vision: false,
+// ---------------------------------------------------------------- 模型切换
+// 配置本身在独立弹窗里（components/dialogs/AgentSettings.vue），面板只负责「用哪个」
+const modelMenuOpen = ref(false);
+const modelQuery = ref("");
+// 当前连接：用量上限等展示口径跟着它走
+const currentProviderCfg = computed(() => providerById(currentProvider.value) || null);
+
+function filteredModels(provider) {
+  const query = modelQuery.value.trim().toLowerCase();
+  return (provider.models || []).filter((name) => !query || name.toLowerCase().includes(query));
+}
+
+// 搜索只过滤模型行：连接名不参与匹配，免得搜 "qwen" 时把整组带出来
+const filteredProviders = computed(() => providers.value.filter((p) => filteredModels(p).length));
+
+function toggleModelMenu() {
+  if (modelMenuOpen.value) {
+    modelMenuOpen.value = false;
+    return;
+  }
+  // 打开前补拉一次：设置弹窗里刚加的模型要能直接看到
+  if (!providers.value.length) loadAgentConfig();
+  modelQuery.value = "";
+  modelMenuOpen.value = true;
+}
+
+function closeModelMenu() {
+  hideThinkTip();
+  modelMenuOpen.value = false;
+}
+
+// 切换模型：立刻对后续消息生效，历史保留；选择记在这条会话里
+function pickModel(providerId, model) {
+  hideThinkTip();
+  setModel(providerId, model);
+  modelMenuOpen.value = false;
+}
+
+// 思考强度气泡：悬停「开了思考」的模型行才出现，位置按该行算
+const thinkTip = reactive({ open: false, provider: "", model: "", x: 0, y: 0 });
+// 鼠标从模型行移到气泡上有几十像素空隙，直接关会闪，给一个小延迟
+let thinkTipTimer = 0;
+
+const thinkTipLevels = computed(() => {
+  const provider = providerById(thinkTip.provider);
+  return (provider && provider.thinking_values) || [];
 });
-const cfgMsg = ref("");
-let cfgSaving = false;
+
+// 气泡里高亮的档位：只有「气泡指向的模型就是当前模型」时才显示会话当前值，
+// 否则说明还没选它，不标任何档，避免误读成这个模型已经是高
+const thinkTipLevel = computed(() => {
+  const same =
+    thinkTip.provider === currentProvider.value && thinkTip.model === currentModel.value;
+  return same ? currentThinking.value : "";
+});
+
+function openThinkTip(event, providerId, model) {
+  if (!thinkingEnabled(providerId, model)) return;
+  window.clearTimeout(thinkTipTimer);
+  const rect = event.currentTarget.getBoundingClientRect();
+  const width = 208;
+  const height = 132;
+  // 右边放不下就翻到左侧，上下都夹在视口内
+  const right = rect.right + 8;
+  thinkTip.x = right + width > window.innerWidth - 8 ? Math.max(8, rect.left - width - 8) : right;
+  thinkTip.y = Math.min(Math.max(8, rect.top - 6), window.innerHeight - height - 8);
+  thinkTip.provider = providerId;
+  thinkTip.model = model;
+  thinkTip.open = true;
+}
+
+function keepThinkTip() {
+  window.clearTimeout(thinkTipTimer);
+}
+
+function closeThinkTipSoon() {
+  window.clearTimeout(thinkTipTimer);
+  thinkTipTimer = window.setTimeout(() => {
+    thinkTip.open = false;
+  }, 140);
+}
+
+function hideThinkTip() {
+  window.clearTimeout(thinkTipTimer);
+  thinkTip.open = false;
+}
+
+// 选档位 = 用「这个模型 + 这个强度」：模型不同就先切过去，避免出现
+// 「切到 A 模型却用着 B 模型的强度」这种对不上的状态
+function pickThinkingFor(level) {
+  if (thinkTip.provider !== currentProvider.value || thinkTip.model !== currentModel.value) {
+    setModel(thinkTip.provider, thinkTip.model);
+  }
+  setThinking(level);
+}
+
+function openSettings() {
+  modelMenuOpen.value = false;
+  openDialog("agent-settings");
+}
 
 // ---------------------------------------------------------------- 上下文用量
 // 后端每轮请求前推一次 { prompt, limit, parts }；还没跑过任何一轮时按配置里的
 // 上限先显示 0，不至于空着
 const usageOpen = ref(false);
 const usagePrompt = computed(() => usage.value?.prompt || 0);
-const usageLimit = computed(() => usage.value?.limit || (Number(cfg.contextTokens) || 128) * 1024);
+const usageLimit = computed(
+  () => usage.value?.limit || (Number(currentProviderCfg.value?.context_tokens) || 128) * 1024
+);
 const usageParts = computed(() => usage.value?.parts || { system: 0, tools: 0, messages: 0 });
 const usagePercent = computed(() => {
   const limit = usageLimit.value || 1;
@@ -1013,74 +1089,6 @@ const usageLabel = computed(() =>
     : `— / ${fmtTokens(usageLimit.value)}`
 );
 
-// API Key 输入框的显示 / 隐藏。框里平时是后端回传的密文（enc:v1:…），
-// 默认当密码框用圆点遮住，点眼睛才看得见
-const keyVisible = ref(false);
-const SECRET_TAG = "enc:v1:";
-
-// 聚焦时如果框里还是那串密文，整段选中：直接输入就替换掉，
-// 否则光标插在中间，新 key 会拼进密文里，存下去就是一条坏 key
-function selectKeyOnFocus(event) {
-  const el = event.target;
-  if (el && typeof el.value === "string" && el.value.startsWith(SECRET_TAG)) el.select();
-}
-
-async function loadConfig() {
-  try {
-    const res = await fetch("/infinite_canvas/api/agent/config");
-    const data = await res.json();
-    cfg.baseUrl = data.base_url || "";
-    cfg.model = data.model || "";
-    cfg.hasKey = !!data.has_key;
-    cfg.thinking = !!data.thinking;
-    cfg.contextTurns = data.context_turns || 10;
-    cfg.contextTokens = data.context_tokens || 128;
-    cfg.vision = !!data.vision;
-    // 后端回的是加密后的 key：放进输入框（圆点显示），下次保存原样回传，
-    // 后端认得这是自己的密文就不会拿它覆盖真实 key
-    cfg.key = data.api_key || "";
-  } catch {
-    /* 服务未就绪时静默 */
-  }
-}
-
-async function saveConfig() {
-  if (cfgSaving) return;
-  cfgSaving = true;
-  cfgMsg.value = "";
-  try {
-    const res = await fetch("/infinite_canvas/api/agent/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        base_url: cfg.baseUrl,
-        model: cfg.model,
-        api_key: cfg.key,
-        thinking: cfg.thinking,
-        context_turns: cfg.contextTurns,
-        context_tokens: cfg.contextTokens,
-        vision: cfg.vision,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "保存失败");
-    cfg.baseUrl = data.base_url || "";
-    cfg.model = data.model || "";
-    cfg.hasKey = !!data.has_key;
-    cfg.thinking = !!data.thinking;
-    cfg.contextTurns = data.context_turns || 10;
-    cfg.contextTokens = data.context_tokens || 128;
-    cfg.vision = !!data.vision;
-    // 保存后把后端加密过的值放回框里：看着还是「已配置」的圆点，
-    // 用户再点保存也不会把空串或者明文当新 key 提交
-    cfg.key = data.api_key || "";
-    cfgMsg.value = "已保存";
-  } catch (err) {
-    cfgMsg.value = err.message;
-  } finally {
-    cfgSaving = false;
-  }
-}
 
 // ---------------------------------------------------------------- 对话（SSE 流式）
 // 消息与请求句柄都在 useAgent 的模块级状态里：关面板不丢对话、不断流
@@ -1155,6 +1163,8 @@ async function send() {
     reasoning: "",
     error: false,
     streaming: true,
+    // 这次回答用的模型：气泡下方标出来，切换模型后历史里仍能分清是谁答的
+    model: currentModel.value,
     toolTrace: [],
     // 待确认的写类工具：[{commandId, name, args, state, result}]
     pendingOps: [],
@@ -1176,6 +1186,11 @@ async function send() {
       body: JSON.stringify({
         // 画布 id：后端按画布取快照、按画布隔离挂起的工具
         canvas: graph.canvasIdOf?.() || "",
+        // 对话框下方选的连接 / 模型：会话绑定，切换后立刻对后续消息生效
+        provider: currentProvider.value,
+        model: currentModel.value,
+        // 思考强度：连接里自定义的可选值之一（default = 不发参数）
+        thinking: currentThinking.value,
         messages: messages.value
           .filter((m) => !m.error && (m.text || (m.images && m.images.length) || (m.files && m.files.length)))
           .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images })),
@@ -2061,8 +2076,8 @@ onMounted(() => {
     attachRailObserver();
     layoutDots();
   });
-  loadConfig();
-  loadSessions().then(() => {
+  // 先拉模型配置再拉会话：switchSession 恢复会话绑定的模型时需要知道有哪些连接
+  loadAgentConfig().then(() => loadSessions()).then(() => {
     // 内存里已经有对话就别再回拉：面板收起是卸载组件，重开时如果无脑 switchSession，
     // 它会 abort 掉进行中的请求、再用服务端历史盖掉内存里的实时消息（服务端这时还没存
     // 这一轮）。只有「刷新后第一次打开」（messages 为空）才需要从服务端恢复
@@ -2092,6 +2107,11 @@ function onEsc(event) {
     return;
   }
   // 浮层同理：先收浮层，再按一次才关面板
+  if (modelMenuOpen.value) {
+    event.stopPropagation();
+    closeModelMenu();
+    return;
+  }
   if (usageOpen.value) {
     event.stopPropagation();
     usageOpen.value = false;
@@ -2315,133 +2335,6 @@ function onEsc(event) {
   background: var(--c-accent-weak);
 }
 
-/* 设置区：标题栏下方展开的一小节 */
-.ap-config {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 12px;
-  border-bottom: 1px solid var(--c-line);
-  background: var(--c-inset);
-  /* 面板高度固定（约 452px），设置项一展开会把消息区挤没：这里自己滚 */
-  max-height: 264px;
-  overflow-y: auto;
-  flex: none;
-}
-
-.ap-cfg-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ap-cfg-label {
-  flex: none;
-  width: 56px;
-  color: var(--c-muted);
-  font-size: 12px;
-}
-
-.ap-cfg-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--c-line-strong);
-  border-radius: 8px;
-  background: var(--c-surface);
-  color: var(--c-text);
-  font-family: inherit;
-  font-size: 12.5px;
-  outline: none;
-  transition: border-color 0.15s;
-}
-
-.ap-cfg-input:focus {
-  border-color: var(--c-accent);
-}
-
-.ap-cfg-input::placeholder {
-  color: var(--c-muted);
-}
-
-/* API Key 输入框：右侧留出眼睛按钮的位置 */
-.ap-cfg-key {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.ap-cfg-key .ap-cfg-input {
-  padding-right: 28px;
-}
-
-.ap-cfg-eye {
-  position: absolute;
-  right: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--c-muted);
-  cursor: pointer;
-  transition: color 0.15s, background 0.15s;
-}
-
-.ap-cfg-eye:hover,
-.ap-cfg-eye.is-on {
-  color: var(--c-text);
-  background: var(--c-hover);
-}
-
-.ap-cfg-select {
-  appearance: none;
-  cursor: pointer;
-}
-
-.ap-cfg-switch {
-  width: 34px;
-  height: 19px;
-  appearance: none;
-  position: relative;
-  flex: none;
-  border-radius: 999px;
-  background: var(--c-line-strong);
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.ap-cfg-switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--c-surface);
-  transition: transform 0.15s;
-}
-
-.ap-cfg-switch:checked {
-  background: var(--c-accent);
-}
-
-.ap-cfg-switch:checked::after {
-  transform: translateX(15px);
-}
-
-.ap-cfg-note {
-  color: var(--c-muted);
-  font-size: 11px;
-}
 
 /* 思考过程：折叠区，弱化展示 */
 .ap-think {
@@ -2652,41 +2545,6 @@ function onEsc(event) {
 
 .ap-op-state.is-error {
   color: var(--c-danger);
-}
-
-.ap-cfg-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.ap-cfg-msg {
-  margin-right: auto;
-  color: var(--c-muted);
-  font-size: 11.5px;
-}
-
-.ap-cfg-save {
-  height: 26px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--c-accent);
-  color: var(--c-on-accent);
-  font-family: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: filter 0.15s, opacity 0.15s;
-}
-
-.ap-cfg-save:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.ap-cfg-save:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 .ap-fade-enter-active,
@@ -3648,9 +3506,18 @@ function onEsc(event) {
   white-space: nowrap;
 }
 
-/* 模型名：以后多套配置要切换，就从这里换成下拉 */
+/* 模型切换：底栏右侧的胶囊按钮 + 向上展开的弹层 */
+.ap-msw {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .ap-model {
-  max-width: 116px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
   padding: 3px 8px;
   border: 1px solid var(--c-line);
   border-radius: 999px;
@@ -3659,15 +3526,224 @@ function onEsc(event) {
   font-family: inherit;
   font-size: 11px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s;
 }
 
-.ap-model:hover {
+.ap-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-model:hover,
+.ap-model.is-on {
   border-color: var(--c-accent);
   color: var(--c-text);
+}
+
+/* 弹层贴按钮上沿展开：底栏在最下面，往下展开会顶出面板 */
+.ap-msw-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  width: 268px;
+  max-height: 340px;
+  padding: 8px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 12px;
+  background: var(--c-surface);
+  box-shadow: 0 14px 34px var(--c-shadow);
+}
+
+.ap-msw-search {
+  flex: 0 0 auto;
+  height: 28px;
+  margin-bottom: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 8px;
+  background: var(--c-surface-2);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.ap-msw-search:focus {
+  border-color: var(--c-accent);
+}
+
+.ap-msw-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ap-msw-group + .ap-msw-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--c-line);
+}
+
+.ap-msw-group-name {
+  padding: 3px 8px;
+  color: var(--c-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+.ap-msw-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 名字过长时自己省略，别把右侧的小箭头挤出去 */
+.ap-msw-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ap-msw-item-more {
+  flex: 0 0 auto;
+  color: var(--c-muted-2);
+}
+
+.ap-msw-item:hover .ap-msw-item-more {
+  color: var(--c-text);
+}
+
+.ap-msw-item:hover {
+  background: var(--c-hover);
+}
+
+.ap-msw-item.is-active {
+  background: var(--c-accent-weak);
+  color: var(--c-accent);
+}
+
+.ap-msw-none {
+  padding: 6px 9px;
+  color: var(--c-muted);
+  font-size: 11.5px;
+}
+
+.ap-msw-more {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--c-line);
+  background: transparent;
+  color: var(--c-accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 思考强度气泡：悬停模型行时浮在列表右侧 */
+.ap-think-tip {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 208px;
+  padding: 10px 11px;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-surface-2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+}
+
+.ap-think-tip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ap-think-tip-title {
+  /* 不能被右边的模型名挤成两行（「思考强 / 度」） */
+  flex: 0 0 auto;
+  white-space: nowrap;
+  color: var(--c-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ap-think-tip-model {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--c-muted-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+.ap-think-tip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ap-think-tip-level {
+  padding: 4px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ap-think-tip-level:hover {
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
+}
+
+.ap-think-tip-level.is-active {
+  border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+  background: var(--c-accent-weak);
+  color: var(--c-accent);
+}
+
+.ap-think-tip-note {
+  color: var(--c-muted-2);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.ap-msw-more:hover {
+  background: var(--c-hover);
+}
+
+/* 助手回复用的模型：气泡下方一行小字 */
+.ap-msg-model {
+  margin-top: 4px;
+  padding-left: 2px;
+  color: var(--c-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
 }
 
 /* 用量浮层：贴着用量条正上方展开（left:50% 对准它的中点，再用负 margin 拉回半个宽度）。

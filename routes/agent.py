@@ -158,6 +158,9 @@ async def save_session(request):
                 entry["files"] = kept
         if item.get("error"):
             entry["error"] = True
+        # 助手这条回复是哪个模型答的：切换模型后历史上仍要标出当时的模型
+        if item.get("model"):
+            entry["model"] = str(item.get("model"))[:120]
         # 生成产物：只有引用，不存图本身
         if item.get("results"):
             cleaned_results = _clean_results(item.get("results"))
@@ -173,6 +176,13 @@ async def save_session(request):
     name = str(payload.get("name") or "").strip()
     if name:
         session["name"] = name[:60]
+    # 这条会话上次用的连接 / 模型：切换会话时前端据此恢复对话框下方的选择
+    if "provider" in payload:
+        session["provider"] = str(payload.get("provider") or "")[:40]
+    if "model" in payload:
+        session["model"] = str(payload.get("model") or "")[:120]
+    if "thinking" in payload:
+        session["thinking"] = str(payload.get("thinking") or "")[:120]
     _save_session(session_id, session)
     return web.json_response({"ok": True, "id": session_id, "name": session["name"]})
 
@@ -282,40 +292,94 @@ async def get_canvas_snapshot(request):
 
 # ---------------------------------------------------------------- 服务配置
 
-def _stored_api_key():
-    """磁盘上的 key（密文）。顺手把升级前的明文加密掉，只做一次。
+def _merge_api_key(incoming, old):
+    """api_key 三种情况，别搞混：
 
-    返回值会原样发给前端：它只是「已配置」的凭据占位，用户不动它，
-    下次保存时前端会把它回传，后端凭 TAG 认出「这是自己的密文」而保持原样。
+    1. 空串        -> 用户没动这个框，保留原来的 key
+    2. enc:v1: 开头 -> 前端把我们发下去的密文又传回来了（用户没改），保留原值：
+                      既不能当新 key 存，也不能再加密一层
+    3. 其它        -> 用户手输了新 key，加密后覆盖
     """
-    cfg = dict(_load_settings().get("agent", {}))
-    key = str(cfg.get("api_key") or "")
-    if key and not _secret.is_secret(key):
-        key = _secret.encrypt_secret(key)
-        cfg["api_key"] = key
-        _save_settings(agent=cfg)
-    return key
+    typed = str(incoming or "").strip()
+    old_key = str(old or "")
+    if not typed:
+        return old_key
+    if _secret.is_secret(typed):
+        return old_key or typed
+    return _secret.encrypt_secret(typed)
 
 
-def _config_payload(cfg, api_key):
+def _config_payload():
+    """所有连接 + 默认模型。
+
+    api_key 发的是密文：前端把它放回输入框（圆点显示），二次保存时原样回传，
+    后端凭 enc:v1: 前缀认出「这是自己的密文」而保持原样。前端手里永远没有明文 key。
+    """
+    agent = _load_settings().get("agent", {})
+    providers = []
+    changed = False
+    for provider in agent.get("providers") or []:
+        provider = dict(provider)
+        key = str(provider.get("api_key") or "")
+        # 升级前的明文 key：第一次读出来时加密落盘，只做一次
+        if key and not _secret.is_secret(key):
+            provider["api_key"] = _secret.encrypt_secret(key)
+            changed = True
+        providers.append(provider)
+    if changed:
+        _save_settings(agent={"providers": providers, "default": agent.get("default") or {}})
     return {
-        "base_url": cfg.get("base_url", ""),
-        "model": cfg.get("model", ""),
-        "has_key": bool(api_key),
-        # 加密后的值：前端把它放回输入框（默认显示成圆点），二次保存时原样回传。
-        # 这样前端手里永远没有明文 key，也不会出现「用密文覆盖真 key」的问题
-        "api_key": api_key,
-        "thinking": bool(cfg.get("thinking")),
-        "context_turns": int(cfg.get("context_turns", 10)),
-        "context_tokens": int(cfg.get("context_tokens", 128)),
-        # 视觉能力开关：开启后带图消息自动改用视觉模型
-        "vision": bool(cfg.get("vision")),
+        "providers": [
+            {
+                "id": provider["id"],
+                "name": provider.get("name", ""),
+                "base_url": provider.get("base_url", ""),
+                "api_key": provider.get("api_key", ""),
+                "models": list(provider.get("models") or []),
+                # 思考模式是模型级的：这里面列出的模型才发 enable_thinking
+                "thinking_models": list(provider.get("thinking_models") or []),
+                "vision": bool(provider.get("vision")),
+                "context_turns": int(provider.get("context_turns", 10)),
+                "context_tokens": int(provider.get("context_tokens", 128)),
+                # 高级参数：0 / null 表示不传，前端按「留空」显示
+                "max_tokens": int(provider.get("max_tokens") or 0),
+                "tool_rounds": int(provider.get("tool_rounds") or 8),
+                "temperature": provider.get("temperature"),
+                "top_p": provider.get("top_p"),
+                "top_k": int(provider.get("top_k") or 0),
+                "thinking_param": provider.get("thinking_param", "enable_thinking"),
+                "thinking_values": list(provider.get("thinking_values") or []),
+                "thinking_default": provider.get("thinking_default", ""),
+                "has_key": bool(provider.get("api_key")),
+            }
+            for provider in providers
+        ],
+        "default": dict(agent.get("default") or {}),
     }
 
 
 async def get_agent_config(request):
-    cfg = _load_settings().get("agent", {})
-    return web.json_response(_config_payload(cfg, _stored_api_key()))
+    return web.json_response(_config_payload())
+
+
+def _legacy_provider(payload, agent, stored):
+    """旧前端（浏览器缓存里的 dist）只会发一套扁平配置：并进当前默认连接。
+
+    不这样兜底的话，一个旧页面点保存就会把用户的多个连接冲掉。
+    """
+    fields = {"name", "base_url", "model", "api_key", "thinking", "vision",
+              "context_turns", "context_tokens"}
+    if not fields & set(payload):
+        return None
+    provider_id = str((agent.get("default") or {}).get("provider") or "")
+    provider = dict(stored.get(provider_id) or {})
+    if not provider:
+        providers = agent.get("providers") or []
+        provider = dict(providers[0]) if providers else {"id": "default"}
+    for field in fields:
+        if field in payload:
+            provider[field] = payload.get(field)
+    return provider
 
 
 async def save_agent_config(request):
@@ -323,42 +387,97 @@ async def save_agent_config(request):
         payload = await request.json()
     except Exception:
         return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
-    cfg = dict(_load_settings().get("agent", {}))
-    if "base_url" in payload:
-        cfg["base_url"] = str(payload.get("base_url") or "").strip().rstrip("/")
-    if "model" in payload:
-        cfg["model"] = str(payload.get("model") or "").strip()
-    # api_key 三种情况，别搞混：
-    #   1. 空串        -> 用户没动这个框，保留原来的 key
-    #   2. enc:v1: 开头 -> 前端把我们自己发回去的密文又传回来了（用户没改），
-    #                      必须原样保留：既不能当新 key 存，也不能再加密一层
-    #   3. 其它        -> 用户手输了新 key，加密后覆盖
-    new_key = str(payload.get("api_key") or "").strip()
-    if new_key:
-        if _secret.is_secret(new_key):
-            cfg["api_key"] = _stored_api_key()
-        else:
-            cfg["api_key"] = _secret.encrypt_secret(new_key)
-    # 思考模式：仅对支持 enable_thinking 的模型（如 qwen 商业版）生效
-    if "thinking" in payload:
-        cfg["thinking"] = bool(payload.get("thinking"))
-    # 上下文轮数：发给上游的历史消息条数（往返各算一条）
-    if "context_turns" in payload:
-        try:
-            cfg["context_turns"] = min(max(int(payload.get("context_turns")), 1), 50)
-        except (TypeError, ValueError):
-            pass
-    # 模型上下文长度（K tokens）：装填历史时的硬上限，防止超出模型能力
-    if "context_tokens" in payload:
-        try:
-            cfg["context_tokens"] = min(max(int(payload.get("context_tokens")), 4), 2048)
-        except (TypeError, ValueError):
-            pass
-    # 视觉能力开关：开启后带图消息自动改用视觉模型（同一个 key / 端点）
-    if "vision" in payload:
-        cfg["vision"] = bool(payload.get("vision"))
-    _save_settings(agent=cfg)
-    return web.json_response(_config_payload(cfg, _stored_api_key()))
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "请求体不是对象"}, status=400)
+    agent = _load_settings().get("agent", {})
+    stored = {provider["id"]: provider for provider in agent.get("providers") or []}
+    items = payload.get("providers")
+    if isinstance(items, list):
+        default = payload.get("default") if isinstance(payload.get("default"), dict) else {}
+    else:
+        legacy = _legacy_provider(payload, agent, stored)
+        if legacy is None:
+            return web.json_response({"error": "缺少 providers"}, status=400)
+        items = [legacy]
+        default = {"provider": legacy.get("id"), "model": str(payload.get("model") or "")}
+    providers = []
+    for index, item in enumerate(items[:20]):
+        if not isinstance(item, dict):
+            continue
+        provider_id = str(item.get("id") or f"p{index + 1}").strip()[:40]
+        provider = dict(item)
+        provider["id"] = provider_id
+        # key 只按 id 对旧值合并：用户没动就保留原密文，动了才加密覆盖
+        provider["api_key"] = _merge_api_key(item.get("api_key"), stored.get(provider_id, {}).get("api_key"))
+        providers.append(provider)
+    if not providers:
+        return web.json_response({"error": "至少保留一个连接"}, status=400)
+    _save_settings(agent={"providers": providers, "default": default})
+    return web.json_response(_config_payload())
+
+
+async def list_models(request):
+    """拉取某个连接下的模型列表（OpenAI 兼容的 GET {base}/models）。
+
+    DeepSeek、通义兼容模式、OpenAI、vLLM、llama.cpp、Ollama 的 /v1 都实现了这个接口；
+    base_url 带不带 /v1 两种写法都试一遍，省得用户还要猜。
+    请求体里的 provider / base_url / api_key 优先级高于已保存的值：
+    设置面板里常常是「刚改完地址还没保存」就点了拉取。
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    agent = _load_settings().get("agent", {})
+    providers = {provider["id"]: provider for provider in agent.get("providers") or []}
+    provider = providers.get(str(payload.get("provider") or "")) or {}
+    base_url = str(provider.get("base_url") or "").strip().rstrip("/")
+    api_key = _secret.decrypt_secret(str(provider.get("api_key") or ""))
+    base_url = str(payload.get("base_url") or base_url).strip().rstrip("/")
+    typed = str(payload.get("api_key") or "").strip()
+    # 空串 = 用已存的；密文 = 前端把已存的那份原样回传了，同样用已存的明文
+    if typed and not _secret.is_secret(typed):
+        api_key = typed
+    if not base_url:
+        return web.json_response({"error": "先填 Base URL"}, status=400)
+    if not api_key:
+        return web.json_response({"error": "先填 API Key"}, status=400)
+
+    candidates = [f"{base_url}/models"]
+    if not base_url.endswith("/v1"):
+        candidates.append(f"{base_url}/v1/models")
+    errors = []
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout) as http:
+        for url in candidates:
+            try:
+                async with http.get(url, headers={"Authorization": f"Bearer {api_key}"}) as upstream:
+                    if upstream.status != 200:
+                        errors.append(str(upstream.status))
+                        continue
+                    data = await upstream.json(content_type=None)
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+                continue
+            # OpenAI 风格是 data[]；Ollama 原生 /api/tags 是 models[]，一并兼容
+            raw = data.get("data") if isinstance(data, dict) else None
+            if raw is None and isinstance(data, dict):
+                raw = data.get("models")
+            names = []
+            for item in raw or []:
+                name = item.get("id") if isinstance(item, dict) else item
+                name = str(name or "").strip()
+                if name:
+                    names.append(name)
+            if names:
+                # 去重 + 排序：各家返回顺序不稳定，下拉里乱序很难找
+                return web.json_response(
+                    {"models": sorted(set(names), key=str.lower)[:300], "base_url": base_url}
+                )
+    detail = "、".join(dict.fromkeys(errors)) or "没有返回模型"
+    return web.json_response({"error": f"拉不到模型列表（{detail}）"}, status=502)
 
 
 # ---------------------------------------------------------------- 对话
@@ -488,6 +607,54 @@ def _tool_tokens():
 # 上游不支持 stream_options 的（400 报 unknown field）记在这里，之后不再带这个参数。
 # 键是 base_url，一个进程里试一次就够
 _NO_STREAM_USAGE = set()
+
+# 上游不认 enable_thinking 的（DeepSeek 官方 API、部分自建端点）记在这里：
+# 键是 (base_url, model)，命中后这个模型就不再带思考参数，直接走模型默认
+_NO_ENABLE_THINKING = set()
+
+
+def _nested_set(body, path, value):
+    """参数名支持点号嵌套：reasoning.effort -> {"reasoning": {"effort": …}}"""
+    keys = [key for key in str(path or "").split(".") if key]
+    if not keys:
+        return
+    node = body
+    for key in keys[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            node[key] = child
+        node = child
+    node[keys[-1]] = value
+
+
+def _coerce_value(raw):
+    """可选值按字面量转类型：true/false -> bool，纯数字 -> int/float，其它原样发字符串"""
+    text = str(raw or "").strip()
+    if text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _apply_sampling(body, cfg):
+    """采样参数 / 输出上限：用户填了才发，留空就完全用服务商默认"""
+    for key in ("temperature", "top_p"):
+        value = cfg.get(key)
+        if isinstance(value, (int, float)):
+            body[key] = value
+    top_k = cfg.get("top_k")
+    if isinstance(top_k, int) and top_k > 0:
+        body["top_k"] = top_k
+    max_tokens = cfg.get("max_tokens")
+    if isinstance(max_tokens, int) and max_tokens > 0:
+        body["max_tokens"] = max_tokens
 
 
 def _real_usage_payload(estimate, real):
@@ -775,27 +942,48 @@ async def agent_chat(request):
     循环结构：调上游 → 有 tool_calls 就执行（读类立即 / 写类等前端）→ 结果塞回
     messages → 再调上游，直到模型不再调工具或达到轮数上限。
     """
-    cfg = _load_settings().get("agent", {})
-    # 清掉用户从聊天里复制时可能带上的反引号 / 引号 / 空白
-    base_url = str(cfg.get("base_url") or "").strip().strip("`\"'").rstrip("/")
-    api_key = _secret.decrypt_secret(str(cfg.get("api_key") or "")).strip()
-    model = str(cfg.get("model") or "").strip()
-    # 盘上是密文，发给上游前解密；老配置里的明文由 decrypt_secret 原样返回。
-    # 有密文却解不出明文 = secret.key 丢了，直接说清楚，别让上游返回 401 让人去猜
-    if str(cfg.get("api_key") or "").strip() and not api_key:
-        return web.json_response(
-            {"error": "API Key 解不开（secret.key 丢了或被替换过），请在助手设置里重新填一次"},
-            status=400,
-        )
-    if not base_url or not api_key or not model:
-        return web.json_response(
-            {"error": "AI 助手尚未配置完整（base_url / api_key / model），请先在助手面板设置"},
-            status=400,
-        )
     try:
         payload = await request.json()
     except Exception:
         return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "请求体不是对象"}, status=400)
+    # 前端按会话记住 provider / model，随每条消息一起发上来；
+    # 没带（旧前端 / 新会话）就退回设置里的默认连接和默认模型
+    agent = _load_settings().get("agent", {})
+    providers = agent.get("providers") or []
+    default = agent.get("default") or {}
+    provider = next(
+        (item for item in providers if item.get("id") == str(payload.get("provider") or "")),
+        None,
+    )
+    if provider is None:
+        provider = next(
+            (item for item in providers if item.get("id") == default.get("provider")),
+            providers[0] if providers else {},
+        )
+    cfg = dict(provider)
+    # 清掉用户从聊天里复制时可能带上的反引号 / 引号 / 空白
+    base_url = str(cfg.get("base_url") or "").strip().strip("`\"'").rstrip("/")
+    api_key = _secret.decrypt_secret(str(cfg.get("api_key") or "")).strip()
+    model = str(payload.get("model") or "").strip().strip("`\"'")
+    if not model and cfg.get("id") == default.get("provider"):
+        model = str(default.get("model") or "").strip()
+    if not model:
+        models = cfg.get("models") or []
+        model = str(models[0] if models else "").strip()
+    # 盘上是密文，发给上游前解密；老配置里的明文由 decrypt_secret 原样返回。
+    # 有密文却解不出明文 = secret.key 丢了，直接说清楚，别让上游返回 401 让人去猜
+    if str(cfg.get("api_key") or "").strip() and not api_key:
+        return web.json_response(
+            {"error": "API Key 解不开（secret.key 丢了或被替换过），请在「模型配置」里重新填一次"},
+            status=400,
+        )
+    if not base_url or not api_key or not model:
+        return web.json_response(
+            {"error": "AI 助手尚未配置完整（连接地址 / API Key / 模型），请先打开「模型配置」补上"},
+            status=400,
+        )
     raw_messages = payload.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
         return web.json_response({"error": "缺少 messages"}, status=400)
@@ -838,12 +1026,19 @@ async def agent_chat(request):
     # 不能 clear() 全局——另一个标签页可能正等着它自己的确认卡
     mine = set()
     timeout = aiohttp.ClientTimeout(sock_connect=15, sock_read=180)
+    # 思考模式是模型级开关：只有这个模型被标记过才发 enable_thinking，
+    # 没标记 = 一个参数都不带，完全走上游模型自己的默认行为
+    thinking_on = model in (cfg.get("thinking_models") or [])
+    thinking_path = ""
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            for _round in range(_agent_tools.MAX_TOOL_ROUNDS):
+            rounds = max(1, min(int(cfg.get("tool_rounds") or _agent_tools.MAX_TOOL_ROUNDS), 50))
+            for _round in range(rounds):
                 body = {"model": model, "messages": messages, "stream": True}
                 body["tools"] = _agent_tools.tool_specs()
                 body["tool_choice"] = "auto"
+                # 采样参数 / 输出上限：填了才发，留空就是服务商默认
+                _apply_sampling(body, cfg)
                 # 上下文用量只报上游实测值，不推估算：估的数看着像真的，反而误导。
                 # estimate 仍然算，但只用来把「系统 / 工具 / 消息」的拆分按比例
                 # 缩放到上游给的真实总数上（上游只回总数，不给拆分）
@@ -851,9 +1046,20 @@ async def agent_chat(request):
                 # 让上游在流末尾多给一帧 usage（真实 prompt_tokens）
                 if base_url not in _NO_STREAM_USAGE:
                     body["stream_options"] = {"include_usage": True}
-                if cfg.get("thinking"):
-                    body["enable_thinking"] = True
-                    body["incremental_output"] = True
+                # 思考参数：连接里自定义的参数名 + 可选值，输入框上方随时可切。
+                # 选到 default 表示不发这个参数，完全走上游模型自己的默认。
+                thinking_path = ""
+                if thinking_on and (base_url, model) not in _NO_ENABLE_THINKING:
+                    values = cfg.get("thinking_values") or []
+                    level = str(payload.get("thinking") or "").strip()
+                    if values and level not in values:
+                        level = str(cfg.get("thinking_default") or "") or values[0]
+                    if level and level != "default":
+                        thinking_path = str(cfg.get("thinking_param") or "enable_thinking")
+                        _nested_set(body, thinking_path, _coerce_value(level))
+                        # DashScope 兼容模式的开关型参数还要 incremental_output 才会流式吐思考
+                        if thinking_path == "enable_thinking":
+                            body["incremental_output"] = True
                 think_buf["on"] = False
                 think_buf["text"] = ""
 
@@ -868,13 +1074,23 @@ async def agent_chat(request):
                     json=body,
                     headers={"Authorization": f"Bearer {api_key}"},
                 ) as upstream:
-                    if upstream.status == 400 and "stream_options" in body:
-                        # 有的服务不认 stream_options。先看一眼是不是这个原因，
-                        # 是的话摘掉它重来这一轮（只丢一次轮次，不影响对话）
+                    if upstream.status == 400:
                         detail = (await upstream.text())[:300]
                         low = detail.lower()
-                        if "stream_options" in low or "unknown" in low or "unrecognized" in low:
+                        # 有的服务不认 stream_options / enable_thinking：判断准了就把那个
+                        # 参数摘掉重来这一轮，别让整场对话因为一个可选字段直接失败
+                        if "stream_options" in body and (
+                            "stream_options" in low or "unknown" in low or "unrecognized" in low
+                        ):
                             _NO_STREAM_USAGE.add(base_url)
+                            continue
+                        if thinking_path and (
+                            thinking_path.lower() in low
+                            or thinking_path.split(".")[-1].lower() in low
+                            or "unknown" in low
+                            or "unrecognized" in low
+                        ):
+                            _NO_ENABLE_THINKING.add((base_url, model))
                             continue
                         await resp.write(sse({"error": f"上游服务返回 400: {detail}"}))
                         await resp.write_eof()

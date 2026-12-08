@@ -21,6 +21,93 @@ export const pendingFiles = ref([]);
 // 最近一次请求的上下文用量（后端每轮推一次）：{ prompt, limit, parts: {system, tools, messages} }
 export const usage = ref(null);
 
+// ------------------------------------------------------------ 模型配置（多连接）
+// 一个连接 = 一套 base_url / api_key，下挂多个模型名；对话框下方切换，
+// 选择结果按会话记住（刷新页面 / 切会话都能恢复）
+export const providers = ref([]); // [{id, name, base_url, api_key, models, ...}]
+export const agentDefault = ref({ provider: "", model: "" });
+export const currentProvider = ref("");
+export const currentModel = ref("");
+// 思考强度：连接里配的可选值之一（"default" 表示不传参数，走上游默认）
+export const currentThinking = ref("");
+
+export function providerById(id) {
+  return providers.value.find((item) => item.id === id) || null;
+}
+
+export function thinkingValues(providerId) {
+  const provider = providerById(providerId);
+  return (provider && provider.thinking_values) || [];
+}
+
+/** 当前模型是否开了思考（连接里的 thinking_models 决定） */
+export function thinkingEnabled(providerId = currentProvider.value, model = currentModel.value) {
+  const provider = providerById(providerId);
+  return !!provider && (provider.thinking_models || []).includes(model);
+}
+
+/** 思考强度必须落在连接定义的可选值里，否则退回默认值，避免存了个发不出去的脏值 */
+export function normalizeThinking(providerId, value) {
+  const provider = providerById(providerId);
+  const values = (provider && provider.thinking_values) || [];
+  const fallback = (provider && provider.thinking_default) || values[0] || "";
+  return values.includes(value) ? value : fallback;
+}
+
+/** 某个连接的「默认模型」：设置里指定过就用指定的，否则用列表第一个 */
+export function modelOf(providerId) {
+  const provider = providerById(providerId);
+  const models = (provider && provider.models) || [];
+  if (!models.length) return "";
+  if (agentDefault.value.provider === providerId && models.includes(agentDefault.value.model)) {
+    return agentDefault.value.model;
+  }
+  return models[0];
+}
+
+/** 当前选择失效时的兜底：优先默认连接 */
+function fallbackPick() {
+  const preferred = providerById(agentDefault.value.provider) || providers.value[0] || null;
+  if (!preferred) return { provider: "", model: "" };
+  return { provider: preferred.id, model: modelOf(preferred.id) };
+}
+
+/** 拉取所有连接 + 默认模型；面板挂载和配置弹窗保存后都要刷一次 */
+export async function loadAgentConfig() {
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/config");
+    const data = await res.json();
+    providers.value = data.providers || [];
+    agentDefault.value = data.default || { provider: "", model: "" };
+    // 当前选中的连接 / 模型被删了（在设置里删了连接）：退回默认，别留一个发不出去的选择
+    const selected = providerById(currentProvider.value);
+    if (!selected || !((selected.models || []).includes(currentModel.value))) {
+      const pick = fallbackPick();
+      currentProvider.value = pick.provider;
+      currentModel.value = pick.model;
+    }
+    currentThinking.value = normalizeThinking(currentProvider.value, currentThinking.value);
+  } catch {
+    /* 服务未就绪时静默 */
+  }
+}
+
+/** 切换模型：立刻记住（会话落盘），下一条消息就用新模型 */
+export function setModel(providerId, model) {
+  currentProvider.value = providerId;
+  currentModel.value = model;
+  // 换了连接就换了可选值集合：旧的思考强度可能不在新连接里，归一到默认
+  currentThinking.value = normalizeThinking(providerId, currentThinking.value);
+  // 用户可能切完模型就直接关面板，等到发送时再存就丢了
+  flushMessages();
+}
+
+/** 切换思考强度：只影响后续消息，历史里已发的不会重跑 */
+export function setThinking(value) {
+  currentThinking.value = value;
+  flushMessages();
+}
+
 // 用量按会话缓存到 localStorage：刷新页面内存状态就没了，不读回来的话
 // 输入框那一行会从 4.6K 变成 0——看着像「刚才那轮没算」，其实是没存
 const USAGE_KEY = "infinite_canvas.agent.usage.";
@@ -180,6 +267,11 @@ export async function switchSession(id, force = false) {
   if (!id) {
     messages.value = [];
     messagesLoaded.value = true;
+    // 新对话没有绑定过模型：回到默认连接 / 默认模型
+    const pick = fallbackPick();
+    currentProvider.value = pick.provider;
+    currentModel.value = pick.model;
+    currentThinking.value = normalizeThinking(pick.provider, "");
     return;
   }
   // 读回来之前先标成「没加载」，避免这期间发出的落盘把服务端历史冲掉
@@ -187,12 +279,29 @@ export async function switchSession(id, force = false) {
   try {
     const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`);
     const data = await res.json();
+    // 会话绑定的模型：切回来就恢复当时用的那个，历史的模型标注也不会错。
+    // 连接 / 模型后来被删掉的话，退回这个连接的默认模型
+    const saved = providerById(data.provider);
+    if (saved) {
+      currentProvider.value = saved.id;
+      currentModel.value = (saved.models || []).includes(data.model) ? data.model : modelOf(saved.id);
+    } else {
+      // 配置还没拉回来时 providerById 是空的：先按会话记录原样恢复，
+      // 之后 loadAgentConfig 还会校验一遍（被删掉的连接会退回默认）
+      const pick = fallbackPick();
+      currentProvider.value = data.provider || pick.provider;
+      currentModel.value = data.model || pick.model;
+    }
+    // 思考强度也按会话恢复；值被从配置里删掉了就归到默认值
+    currentThinking.value = normalizeThinking(currentProvider.value, data.thinking || "");
     messages.value = (data.messages || []).map((m) => {
       const msg = {
         role: m.role,
         text: m.text || "",
         images: m.images || [],
         error: !!m.error,
+        // 助手回复当时用的模型名：切换模型后历史里仍标着原来的
+        model: m.model || "",
       };
       // 生成产物只存了 refs，这里重新拼出 /view 地址
       if (m.results && m.results.length) msg.results = resultsFromRefs(m.results);
@@ -219,6 +328,11 @@ export function newSession() {
   messages.value = [];
   usage.value = null;
   clearComposer();
+  // 新会话按设置里的默认模型开，不继承上一条对话的选择
+  const pick = fallbackPick();
+  currentProvider.value = pick.provider;
+  currentModel.value = pick.model;
+  currentThinking.value = normalizeThinking(pick.provider, "");
   // 新会话本来就是空的，落盘覆盖是正常行为
   messagesLoaded.value = true;
   // 打上标记：接下来 loadSessions（关面板重开 / 刷新）不许自动选中旧会话
@@ -263,6 +377,10 @@ export async function flushMessages() {
   // 历史没读回来就落盘 = 用残缺列表覆盖服务端记录，直接跳过
   if (!messagesLoaded.value) return;
   const body = {
+    // 会话记住当前连接 / 模型 / 思考强度：换设备或刷新后仍接着上次的选择
+    provider: currentProvider.value,
+    model: currentModel.value,
+    thinking: currentThinking.value,
     messages: messages.value
       // 只有生成产物、正文为空的消息也要存：否则刷新一下图就没了
       .filter(
@@ -302,6 +420,8 @@ export async function flushMessages() {
             texts: res.texts || [],
           }));
         }
+        // 助手回复用的模型：切换模型后历史里仍要标出当时是哪个答的
+        if (m.role === "assistant" && m.model) item.model = m.model;
         return item;
       }),
   };
