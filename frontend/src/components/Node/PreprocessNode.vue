@@ -564,7 +564,7 @@ const props = defineProps({
 });
 
 const graph = inject("canvasGraph");
-const flow = useVueFlow("demo");
+const flow = useVueFlow("canvas");
 // @ / 触发：打开资产库 / 提示词面板，和普通节点的提示词框一致
 const { open: openLibrary, savePrompt } = useLibrary();
 

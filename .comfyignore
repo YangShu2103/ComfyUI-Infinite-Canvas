@@ -11,3 +11,6 @@ thumbs/
 canvas_settings.json
 prompts.json
 .DS_Store
+
+# 后端校验脚本（开发用，不随插件发布）
+scripts/

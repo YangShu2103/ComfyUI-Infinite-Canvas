@@ -112,7 +112,7 @@ const props = defineProps({
   selected: { type: Boolean, default: false },
 });
 
-const flow = useVueFlow("demo");
+const flow = useVueFlow("canvas");
 const graph = inject("canvasGraph");
 const { open: openLibrary, registerTarget, unregisterTarget, savePrompt } = useLibrary();
 

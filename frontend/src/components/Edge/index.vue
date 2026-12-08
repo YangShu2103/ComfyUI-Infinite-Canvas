@@ -97,7 +97,7 @@ const props = defineProps({
   markerEnd: { type: String, default: "" },
 });
 
-const flow = useVueFlow("demo");
+const flow = useVueFlow("canvas");
 
 const hovered = ref(false);
 

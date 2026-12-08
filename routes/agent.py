@@ -1,0 +1,983 @@
+"""AI 助手接口：会话 CRUD、服务配置、SSE 流式对话（支持图片附件的多模态消息）。"""
+
+import asyncio
+import contextvars
+import json
+import aiohttp
+from aiohttp import web
+from ..core.settings import _load_settings, _save_settings
+from ..core import secret as _secret
+from ..core import agent_tools as _agent_tools
+from ..core.agent import (
+    _list_sessions,
+    _load_session,
+    _save_session,
+    _delete_session,
+    _ensure_session,
+    _new_session,
+    _backup_session,
+)
+
+
+# ---------------------------------------------------------------- 会话
+
+def _clean_results(results):
+    """生成产物只存引用（filename / subfolder / type）。
+
+    url 和 thumbUrl 由前端按 refs 拼：存完整地址的话，换端口、换机器、走反代之后
+    历史对话里的图就全 404 了。
+    """
+    cleaned = []
+    for res in (results or [])[:10]:
+        if not isinstance(res, dict):
+            continue
+        refs = []
+        for ref in (res.get("refs") or [])[:24]:
+            if not isinstance(ref, dict) or not ref.get("filename"):
+                continue
+            refs.append(
+                {
+                    "name": str(ref.get("name") or ref["filename"])[:200],
+                    "filename": str(ref["filename"])[:400],
+                    "subfolder": str(ref.get("subfolder") or "")[:400],
+                    "type": str(ref.get("type") or "output")[:20],
+                    "kind": str(ref.get("kind") or "image")[:16],
+                }
+            )
+        texts = [str(text)[:20000] for text in (res.get("texts") or [])[:8] if isinstance(text, str)]
+        if not refs and not texts:
+            continue
+        cleaned.append(
+            {
+                "label": str(res.get("label") or res.get("workflow") or "")[:200],
+                "workflow": str(res.get("workflow") or "")[:200],
+                "refs": refs,
+                "texts": texts,
+            }
+        )
+    return cleaned
+
+
+def _cap_detail(value, depth=0):
+    """给「点开看返回内容」用的瘦身版：列表最多 40 条、字符串最多 300 字。
+
+    list_assets 一次能列几十个文件，原样塞进 SSE 帧会把流撑大，
+    而用户点开只是想确认「它到底看见了什么」，不需要全量。
+    """
+    if depth > 4:
+        return "…"
+    if isinstance(value, dict):
+        return {k: _cap_detail(v, depth + 1) for k, v in list(value.items())[:30]}
+    if isinstance(value, list):
+        return [_cap_detail(item, depth + 1) for item in value[:40]]
+    if isinstance(value, str):
+        return value[:300]
+    return value
+
+
+async def list_sessions(request):
+    return web.json_response({"sessions": _list_sessions()})
+
+
+async def create_session(request):
+    session = _new_session()
+    _save_session(session["id"], session)
+    return web.json_response(session)
+
+
+async def get_session(request):
+    session = _load_session(request.match_info["session_id"])
+    if session is None:
+        return web.json_response({"error": "会话不存在"}, status=404)
+    return web.json_response(session)
+
+
+async def save_session(request):
+    """保存整个会话（消息列表由前端全量传来）"""
+    session_id = request.match_info["session_id"]
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return web.json_response({"error": "缺少 messages"}, status=400)
+    # 消息体可能带大图 data URL，限制单条长度防止失控
+    cleaned = []
+    for item in messages[-200:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user")
+        if role not in ("user", "assistant"):
+            role = "user"
+        text = str(item.get("text") or "")[:50000]
+        entry = {"role": role, "text": text}
+        images = item.get("images")
+        if isinstance(images, list):
+            entry["images"] = [str(url)[:2_000_000] for url in images[:8] if isinstance(url, str)]
+        if item.get("error"):
+            entry["error"] = True
+        # 生成产物：只有引用，不存图本身
+        if item.get("results"):
+            cleaned_results = _clean_results(item.get("results"))
+            if cleaned_results:
+                entry["results"] = cleaned_results
+        cleaned.append(entry)
+    session_id, session = _ensure_session(session_id)
+    previous = session.get("messages") or []
+    # 新列表比已存的短：多半是前端没读回历史就落盘了，先备份旧版本再覆盖
+    if previous and len(cleaned) < len(previous):
+        _backup_session(session_id, session)
+    session["messages"] = cleaned
+    name = str(payload.get("name") or "").strip()
+    if name:
+        session["name"] = name[:60]
+    _save_session(session_id, session)
+    return web.json_response({"ok": True, "id": session_id, "name": session["name"]})
+
+
+async def delete_session(request):
+    ok = _delete_session(request.match_info["session_id"])
+    return web.json_response({"ok": ok})
+
+
+# ---------------------------------------------------------------- 画布快照
+# 前端把画布结构（节点/连线概要）POST 上来存内存，agent 提问时注入提示词。
+# 只读阶段：agent 只能看，不能操作。
+
+# 每张画布各存一份快照：多标签页 / 多画布同时开着时，谁上报都不会盖掉别人。
+# 键是画布的 id（前端 localStorage 里的 infinite-canvas:last），没有就落到 _DEFAULT_CANVAS
+_canvas_snapshots = {}
+_DEFAULT_CANVAS = "_default"
+# 本次请求正在操作哪张画布：工具函数里读快照时用它，避免读到别的画布
+_current_canvas = contextvars.ContextVar("infinite_canvas_agent_canvas", default=_DEFAULT_CANVAS)
+
+
+def _snapshot_of(canvas_id):
+    return _canvas_snapshots.setdefault(
+        canvas_id or _DEFAULT_CANVAS, {"data": None, "ts": 0, "seq": 0}
+    )
+
+
+def _count_of(value):
+    """快照里的数量字段：前端还没升级、字段缺失或类型不对时都当成 0"""
+    return int(value) if isinstance(value, (int, float)) else 0
+
+
+def _canvas_snapshot_get(canvas_id=None):
+    """供 core.agent_tools 读画布快照。
+
+    工具函数拿不到请求参数，用 contextvar 记住「本次请求是哪张画布」；
+    没有上下文时退回默认画布，避免拿到别的画布的数据
+    """
+    return _snapshot_of(canvas_id or _current_canvas.get()).get("data")
+
+
+# 把快照访问器注入工具模块，避免 core 反向依赖 routes
+_agent_tools.set_snapshot_getter(_canvas_snapshot_get)
+
+
+async def save_canvas_snapshot(request):
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    nodes = payload.get("nodes")
+    if not isinstance(nodes, list):
+        return web.json_response({"error": "缺少 nodes"}, status=400)
+    # 只保留 agent 需要的字段，防止把整个画布数据塞进来
+    cleaned = []
+    for node in nodes[:200]:
+        if not isinstance(node, dict):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        cleaned.append(
+            {
+                "id": str(node.get("id") or ""),
+                "type": str(node.get("type") or ""),
+                "title": str(data.get("title") or ""),
+                "workflow": str(data.get("workflow") or ""),
+                "params": {
+                    str(k): str(v)[:200]
+                    for k, v in (data.get("params") or {}).items()
+                    if not isinstance(v, (dict, list))
+                }
+                if isinstance(data.get("params"), dict)
+                else {},
+                # 产物 / 输入素材数量：助手要知道节点有没有图，才能判断该跑谁、
+                # 会不会因为「已有产物」而派出多余的下游节点
+                "mediaCount": _count_of(data.get("mediaCount")),
+                "inputCount": _count_of(data.get("inputCount")),
+            }
+        )
+    edges = payload.get("edges") if isinstance(payload.get("edges"), list) else []
+    canvas_id = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
+    slot = _snapshot_of(canvas_id)
+    # 上报有防抖、定时、工具执行后三种来源，并发时可能乱序到达：
+    # 旧快照晚到会把新数据盖回去，表现就是「刚说有节点，下一问又说画布是空的」。
+    # seq 用前端时间戳，只接受不比当前旧的
+    seq = payload.get("seq")
+    seq = int(seq) if isinstance(seq, (int, float)) else 0
+    if seq and seq < slot.get("seq", 0):
+        return web.json_response({"ok": True, "stale": True})
+    slot["data"] = {
+        "nodes": cleaned,
+        "edges": [
+            {"source": str(e.get("source") or ""), "target": str(e.get("target") or "")}
+            for e in edges[:400]
+            if isinstance(e, dict)
+        ],
+    }
+    slot["ts"] = int(asyncio.get_running_loop().time())
+    slot["seq"] = seq or slot.get("seq", 0) + 1
+    return web.json_response({"ok": True, "count": len(cleaned), "canvas": canvas_id})
+
+
+async def get_canvas_snapshot(request):
+    canvas_id = str(request.query.get("canvas") or _DEFAULT_CANVAS)
+    slot = _snapshot_of(canvas_id)
+    return web.json_response({"snapshot": slot["data"], "ts": slot["ts"]})
+
+
+# ---------------------------------------------------------------- 服务配置
+
+def _stored_api_key():
+    """磁盘上的 key（密文）。顺手把升级前的明文加密掉，只做一次。
+
+    返回值会原样发给前端：它只是「已配置」的凭据占位，用户不动它，
+    下次保存时前端会把它回传，后端凭 TAG 认出「这是自己的密文」而保持原样。
+    """
+    cfg = dict(_load_settings().get("agent", {}))
+    key = str(cfg.get("api_key") or "")
+    if key and not _secret.is_secret(key):
+        key = _secret.encrypt_secret(key)
+        cfg["api_key"] = key
+        _save_settings(agent=cfg)
+    return key
+
+
+def _config_payload(cfg, api_key):
+    return {
+        "base_url": cfg.get("base_url", ""),
+        "model": cfg.get("model", ""),
+        "has_key": bool(api_key),
+        # 加密后的值：前端把它放回输入框（默认显示成圆点），二次保存时原样回传。
+        # 这样前端手里永远没有明文 key，也不会出现「用密文覆盖真 key」的问题
+        "api_key": api_key,
+        "thinking": bool(cfg.get("thinking")),
+        "context_turns": int(cfg.get("context_turns", 10)),
+        "context_tokens": int(cfg.get("context_tokens", 128)),
+        # 视觉能力开关：开启后带图消息自动改用视觉模型
+        "vision": bool(cfg.get("vision")),
+    }
+
+
+async def get_agent_config(request):
+    cfg = _load_settings().get("agent", {})
+    return web.json_response(_config_payload(cfg, _stored_api_key()))
+
+
+async def save_agent_config(request):
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    cfg = dict(_load_settings().get("agent", {}))
+    if "base_url" in payload:
+        cfg["base_url"] = str(payload.get("base_url") or "").strip().rstrip("/")
+    if "model" in payload:
+        cfg["model"] = str(payload.get("model") or "").strip()
+    # api_key 三种情况，别搞混：
+    #   1. 空串        -> 用户没动这个框，保留原来的 key
+    #   2. enc:v1: 开头 -> 前端把我们自己发回去的密文又传回来了（用户没改），
+    #                      必须原样保留：既不能当新 key 存，也不能再加密一层
+    #   3. 其它        -> 用户手输了新 key，加密后覆盖
+    new_key = str(payload.get("api_key") or "").strip()
+    if new_key:
+        if _secret.is_secret(new_key):
+            cfg["api_key"] = _stored_api_key()
+        else:
+            cfg["api_key"] = _secret.encrypt_secret(new_key)
+    # 思考模式：仅对支持 enable_thinking 的模型（如 qwen 商业版）生效
+    if "thinking" in payload:
+        cfg["thinking"] = bool(payload.get("thinking"))
+    # 上下文轮数：发给上游的历史消息条数（往返各算一条）
+    if "context_turns" in payload:
+        try:
+            cfg["context_turns"] = min(max(int(payload.get("context_turns")), 1), 50)
+        except (TypeError, ValueError):
+            pass
+    # 模型上下文长度（K tokens）：装填历史时的硬上限，防止超出模型能力
+    if "context_tokens" in payload:
+        try:
+            cfg["context_tokens"] = min(max(int(payload.get("context_tokens")), 4), 2048)
+        except (TypeError, ValueError):
+            pass
+    # 视觉能力开关：开启后带图消息自动改用视觉模型（同一个 key / 端点）
+    if "vision" in payload:
+        cfg["vision"] = bool(payload.get("vision"))
+    _save_settings(agent=cfg)
+    return web.json_response(_config_payload(cfg, _stored_api_key()))
+
+
+# ---------------------------------------------------------------- 对话
+
+_AGENT_SYSTEM_PROMPT = (
+    "你是 ComfyUI 无限画布内置的 AI 助手。用简体中文回答，简洁、务实、直接给可执行的做法。\n\n"
+    # ---------------------------------------------------------------- 画布能力规范
+    "## 画布是什么\n"
+    "这个画布不是 ComfyUI 原生界面，而是一个工作流编排器。画布上的每个「节点」是一个容器，"
+    "里面装着一整个 ComfyUI 工作流（可能包含几十上百个底层节点，如 CLIP Text Encode、KSampler、VAE）。"
+    "用户看不到、也不直接操作这些底层节点——他们操作的是画布节点本身、节点暴露出来的参数、"
+    "以及节点的输入素材。所以不要建议「接 KSampler 的 positive 输入」这类底层操作，画布里不存在。\n\n"
+    "## 画布上的对象\n"
+    "- 工作流节点：核心对象，绑定一个工作流，有提示词/种子/步数等暴露参数，可放入输入素材，可运行\n"
+    "- 文本节点：纯提示词文本容器\n"
+    "- 时间线节点：多轨时间线，用于视频/序列编排\n"
+    "- 预处理节点：批量派发容器，把素材分镜后批量跑\n"
+    "- 连线：节点之间的有向连线，上游节点的产物（图片）会自动成为下游节点的输入素材\n\n"
+    "## 怎么操作画布\n"
+    "用函数工具操作，不要用文字描述操作步骤。工具已经通过 tools 参数提供，"
+    "每个工具的参数结构以工具定义为准，不要再自己发明字段名。\n"
+    "标准顺序：list_nodes 看清现状 → add_node 建节点 → connect_nodes 连线 → "
+    "set_prompt / set_param / attach_media 填内容 → run_node 运行。\n"
+    "只有用户明确要求改画布时才调用写类工具；纯问答、纯咨询不要动画布。\n\n"
+    "## 生成内容\n"
+    "用户要「画一张」「生成一段视频」「帮我改这张图」这类**要产出东西**的请求，用 generate 工具，"
+    "不要建节点再 run_node——那样用户还得自己去节点上翻结果。generate 会把产物直接显示在对话里。\n"
+    "生成要几十秒到几分钟，一次请求只调用一次，不要为了「多试几张」连着调。\n"
+    "只有在用户明确要「在画布上摆节点 / 连流程 / 跑某个已有节点」时才用 add_node、run_node 那组工具。\n"
+    "工作流的图片字段（image_list / image）可以直接填素材库里看到的文件名，"
+    "包括刚生成、还在 output 目录里的产物：提交时会自动接进 input 目录，"
+    "**不需要先复制到 input，也不要回答「我做不到」**。"
+    "image_list 填单个文件名或数组都行，后端会转成节点要的 JSON 数组。\n\n"
+    "## 把已有文件发给用户\n"
+    "用户说「发给我」「贴出来看看」「把刚才那张给我」「直接发在对话框里」时，用 show_asset——"
+    "它会把素材库里已有的文件直接显示在对话里，不需要重新生成。\n"
+    "**你有这个能力，不要回答「我做不到」或让用户自己去素材库找。**"
+    "文件名先用 list_assets 确认真实名字（工作流产出的图在 output 目录，type 传 output）。\n"
+    "用户指的是「刚才那张」「上一张」但你不知道文件名时，先 list_assets 列最近的几个再挑，别猜。\n\n"
+    "## 用户的提示词库\n"
+    "用户说「我之前收藏的提示词」「用我常用的那个风格」「库里那条反推模版」时，用 list_prompts 查，"
+    "**不要凭空编一条提示词糊弄过去**。列表只回名字、类型和前 200 字预览；"
+    "要拿原文去跑图，就把 name 传给 list_prompts 取完整内容。\n"
+    "用上某条收藏后，在回复里点明用的是哪一条（名字），让用户知道提示词从哪来的。\n"
+    "收藏内容如果是一段 JSON（常见键：rewritten_prompt / wh_ratio / ratio_follow），"
+    "只把里面的提示词正文填进提示词字段；其余键是那条收藏自己的记录，"
+    "**不是工作流的参数**，不要当 params 传给 generate，也不要用 set_param 去设。"
+    "要调比例 / 尺寸，先 get_workflow_fields 查这个工作流的真实字段名和可选值。\n\n"
+    "## 多步指令\n"
+    "用户一句话里常常连着好几个动作（看画布 / 建节点 / 连线 / 填提示词 / 运行）。按这个顺序做：\n"
+    "1. 先看现状：快照或 list_nodes 里已经有的节点，直接用它的 title，不要重建；\n"
+    "2. 把改动一次做完：确实要新节点才 add_node，然后 connect_nodes、set_prompt / set_param / attach_media；\n"
+    "3. 最后只运行用户点名的那个节点，不要顺手运行它的上下游。\n"
+    "「把 A 的图拉线给 B，然后运行」＝ connect_nodes(A→B) + run_node(B)。"
+    "连线后 A 的产物已经自动成为 B 的输入素材，**不要再运行 A**，也不要新建一个叫 B 的节点。\n"
+    "运行前先看节点的 mediaCount / inputCount：没有产物的节点是原地运行；"
+    "有产物的节点用 dispatch 会多派一个下游节点，用户没要这个新节点时改用 rerun，或先问清楚。\n\n"
+    "## 硬性要求\n"
+    "- 提到节点一律用 list_nodes 返回的 title，不要用节点 id，也不要自己编名字\n"
+    "- 设置参数前先 get_workflow_fields 确认真实字段名，不要猜\n"
+    "- 下拉框（select）字段只能填 get_workflow_fields 返回的 options 原文，"
+    "不要改写格式：`16:9 (Widescreen)` 不能写成 `16:9`，否则提交会被校验拒掉\n"
+    "- 挂载素材前先 list_assets 确认真实文件名，不要猜\n"
+    "- 用户一句话里包含多个动作时，在同一轮里连续调用多个工具，不要拆成多轮对话\n"
+    "- 用户点名的节点已经在画布上时（看快照 / list_nodes），直接用它，不要重复 add_node 建同名节点\n"
+    "- 运行哪个节点就 run_node 哪个节点：不要把用户点名的下游节点换成它的上游去跑\n"
+    "- 建节点、连线、填提示词 / 参数、挂素材、跑工作流都会直接执行"
+    "（都可 Ctrl+Z 撤销），不用先征求同意；只有删节点需要用户点确认\n"
+    "- 工具返回 error 时，把 error 原文（或它的意思）告诉用户，不要自己编原因、"
+    "也不要换成别的工具凑合；同一个工具连续失败两次就停下来问用户，不要反复重试\n"
+    "- 不确定节点名 / 字段名时，宁可先问用户，也不要编造\n"
+    "- 说「已创建 / 已修改 / 已挂上」之前，必须已经有对应工具的成功返回；"
+    "工具没成功或还没返回时，如实说「正在执行」或「失败了」，不要先宣布结果\n"
+    "- 画布当前状态只以 list_nodes / get_node 这一次的返回为准，"
+    "不要用上一轮的记忆去断言「画布上有/没有某节点」\n"
+    "- 报数量（提示词、素材、节点）一律用工具返回的 count / byType，"
+    "不要自己数列表；truncated 为 true 时说明只列了前 shown 条，要把这点讲出来\n"
+    "- 不要输出 ```canvas_ops 代码块：那是旧机制，已经由工具取代\n"
+)
+
+# 附件里允许进多模态消息的图片类型
+_IMAGE_MIME = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"}
+
+# 生成期间的心跳间隔：比反代的默认空闲超时（nginx 60s）留出足够余量
+_KEEPALIVE_SECONDS = 15
+
+
+async def _keepalive(resp, stop):
+    """生成期间定期写一个 SSE 注释帧，防止反向代理把长时间无数据的连接掐断。
+
+    注释帧（`:` 开头）不是 `data:`，前端的解析循环会直接跳过，不会影响消息内容。
+    """
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=_KEEPALIVE_SECONDS)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await resp.write(b": keepalive\n\n")
+        except Exception:
+            # 连接已经断了，没必要继续写
+            return
+
+
+def _estimate_tokens(text):
+    """粗估 token 数：中日韩字符约 1 字 1 token，其余约 4 字符 1 token"""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return cjk + (len(text) - cjk + 3) // 4
+
+
+# 部分上游把思考内容混在 content 里，用 <think>…</think> 包裹（llama.cpp、部分 qwen 部署）
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+def _split_think(reasoning, content, buf):
+    """把混在 content 里的 <think> 段拆出来，返回 (reasoning, content)。
+
+    buf 是调用方传进来的「本次请求」的缓冲，不能放模块级：
+    两个对话同时流式时，跨 chunk 的半截思考段会串到对方的回复里。
+    思考段未闭合时先留在 buf，等后续 chunk 补上闭合标签。"""
+    if _THINK_OPEN not in content and not buf["on"]:
+        return reasoning, content
+    if buf["on"]:
+        # 接续上一轮未闭合的思考段
+        content = buf["text"] + content
+        buf["text"] = ""
+        buf["on"] = False
+    parts = []
+    rest = content
+    while _THINK_OPEN in rest:
+        head, rest = rest.split(_THINK_OPEN, 1)
+        if _THINK_CLOSE in rest:
+            inner, rest = rest.split(_THINK_CLOSE, 1)
+            parts.append(inner)
+        else:
+            # 闭合标签还没到：整段暂存，等下一个 chunk
+            buf["on"] = True
+            buf["text"] = _THINK_OPEN + rest
+            parts.append(head)
+            rest = ""
+            break
+        parts.append(head)
+    thinking = "".join(p for p in parts if p)
+    return ((reasoning + thinking) if reasoning else thinking), rest
+
+
+def _canvas_context(canvas_id=None):
+    """把指定画布的快照转成注入提示词的文本。
+    没上报时也要给一句：返回空串会让模型用"记忆"去回答画布上有哪些节点，
+    于是出现「画布是空的」和实际不符的错"""
+    data = _snapshot_of(canvas_id).get("data")
+    if data is None:
+        return "（画布快照还没有上报过：需要节点信息请先调用 list_nodes）"
+    nodes = data.get("nodes") or []
+    if not nodes:
+        return "当前快照里没有节点；若这和用户看到的画面不一致，请调用 list_nodes 复查。"
+    lines = [
+        "当前画布上的节点（每行开头引号里的才是节点名称，"
+        "后面的「类型 / 工作流 / 产物 / 输入素材」只是说明，调用工具时不要带进 nodeTitle）："
+    ]
+    for node in nodes[:60]:
+        title = node.get("title") or node.get("id")
+        workflow = node.get("workflow")
+        params = node.get("params") or {}
+        detail = f"，工作流: {workflow}" if workflow else ""
+        param_str = ""
+        if params:
+            items = [f"{k}={v}" for k, v in list(params.items())[:6]]
+            param_str = "，参数: " + "、".join(items)
+        # 有没有产物 / 输入素材是「该跑哪个节点」的关键依据：
+        # 上游节点有产物不等于要重跑它，下游节点没产物才是真正要跑的那个
+        media = _count_of(node.get("mediaCount"))
+        inputs = _count_of(node.get("inputCount"))
+        media_str = ""
+        if media or inputs:
+            parts = []
+            if media:
+                parts.append(f"产物 {media} 张")
+            if inputs:
+                parts.append(f"输入素材 {inputs} 张")
+            media_str = "，" + "、".join(parts)
+        lines.append(f"- 「{title}」（类型: {node.get('type', '?')}{detail}{media_str}{param_str}）")
+    edges = data.get("edges") or []
+    if edges:
+        # 只给条数没法判断「谁连谁」，多步指令经常就错在这里，直接把拓扑列出来
+        names = {str(n.get("id")): (n.get("title") or n.get("id")) for n in nodes}
+        pairs = [
+            f"「{names.get(str(e.get('source')), e.get('source'))}」→"
+            f"「{names.get(str(e.get('target')), e.get('target'))}」"
+            for e in edges[:30]
+        ]
+        lines.append(f"连线 {len(edges)} 条：" + "、".join(pairs))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 写类工具的挂起 / 唤醒
+# 写类工具要经前端确认卡执行：后端生成 command_id 推给前端，自己挂起等结果。
+# 前端执行完 POST /agent/tool-result，这里 set_result 唤醒对应等待。
+_pending_tools = {}  # command_id -> asyncio.Future
+
+
+def _wait_tool_result(command_id, timeout=300):
+    """注册一个等待中的写类工具，返回 (command_id, future)"""
+    loop = asyncio.get_event_loop()
+    future = loop.create_future()
+    _pending_tools[command_id] = future
+    return command_id, future
+
+
+def resolve_tool_result(command_id, result):
+    """前端回传写类工具的执行结果，唤醒挂起的循环"""
+    future = _pending_tools.pop(command_id, None)
+    if future is None or future.done():
+        return False
+    future.set_result(result)
+    return True
+
+
+async def _await_tool_result(command_id):
+    future = _pending_tools.get(command_id)
+    if future is None:
+        return {"error": "工具等待已失效"}
+    try:
+        return await asyncio.wait_for(future, timeout=300)
+    except asyncio.TimeoutError:
+        _pending_tools.pop(command_id, None)
+        return {"error": "等待前端执行超时"}
+    except asyncio.CancelledError:
+        _pending_tools.pop(command_id, None)
+        raise
+
+
+def _build_messages(raw_messages, cfg, use_vision, canvas_id=None):
+    """把前端消息列表转成上游格式，并按轮数 / token 预算装填"""
+    system = _AGENT_SYSTEM_PROMPT
+    canvas_ctx = _canvas_context(canvas_id)
+    if canvas_ctx:
+        system += (
+            "\n\n以下是用户发这句话之前、前端刚刚上报的画布快照。"
+            "回答「画布上有哪些节点」时直接以此为准，不要凭上一轮的记忆推断；"
+            "只有需要参数细节或素材时才调用工具。\n\n" + canvas_ctx
+        )
+    messages = [{"role": "system", "content": system}]
+    turns = int(cfg.get("context_turns", 10))
+    history = []
+    for item in raw_messages[-turns * 2:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role", "user"))
+        if role not in ("user", "assistant"):
+            role = "user"
+        # 前端发的字段是 content（兼容 text），两处都认
+        text = str(item.get("content") or item.get("text") or "")[:20000]
+        images = item.get("images") if isinstance(item.get("images"), list) else []
+        # 图片附件：只在启用视觉模型时带上，且只带用户消息里的
+        vision_images = []
+        if use_vision and role == "user":
+            for url in images[:4]:
+                if not isinstance(url, str) or "," not in url:
+                    continue
+                mime = url[5:].split(";", 1)[0].lower() if url.startswith("data:") else ""
+                if mime in _IMAGE_MIME:
+                    vision_images.append(url)
+        if not text and not vision_images:
+            continue
+        if vision_images:
+            content = [{"type": "text", "text": text or "（请结合附图回答）"}]
+            for url in vision_images:
+                content.append({"type": "image_url", "image_url": {"url": url}})
+            history.append({"role": role, "content": content})
+        else:
+            history.append({"role": role, "content": text})
+
+    budget = int(cfg.get("context_tokens", 128)) * 1024
+    # 给回复预留的额度：按输出上限的 1/4 估，至少 1K
+    budget -= max(min(int(cfg.get("context_tokens", 128)) * 256, 16384), 1024)
+    used = _estimate_tokens(system)
+    kept = []
+    for item in reversed(history):
+        content = item["content"]
+        text = content if isinstance(content, str) else "".join(
+            part.get("text", "") for part in content if part.get("type") == "text"
+        )
+        cost = _estimate_tokens(text)
+        # 每张图按 DashScope 常见折算记 1200 token（粗估）
+        if isinstance(content, list):
+            cost += sum(1200 for part in content if part.get("type") == "image_url")
+        if used + cost > budget:
+            break
+        used += cost
+        kept.append(item)
+    messages.extend(reversed(kept))
+    return messages
+
+
+async def agent_chat(request):
+    """SSE 流式工具循环：模型可调用画布工具，读类后端直接执行，写类经前端确认后执行。
+
+    循环结构：调上游 → 有 tool_calls 就执行（读类立即 / 写类等前端）→ 结果塞回
+    messages → 再调上游，直到模型不再调工具或达到轮数上限。
+    """
+    cfg = _load_settings().get("agent", {})
+    # 清掉用户从聊天里复制时可能带上的反引号 / 引号 / 空白
+    base_url = str(cfg.get("base_url") or "").strip().strip("`\"'").rstrip("/")
+    api_key = _secret.decrypt_secret(str(cfg.get("api_key") or "")).strip()
+    model = str(cfg.get("model") or "").strip()
+    # 盘上是密文，发给上游前解密；老配置里的明文由 decrypt_secret 原样返回。
+    # 有密文却解不出明文 = secret.key 丢了，直接说清楚，别让上游返回 401 让人去猜
+    if str(cfg.get("api_key") or "").strip() and not api_key:
+        return web.json_response(
+            {"error": "API Key 解不开（secret.key 丢了或被替换过），请在助手设置里重新填一次"},
+            status=400,
+        )
+    if not base_url or not api_key or not model:
+        return web.json_response(
+            {"error": "AI 助手尚未配置完整（base_url / api_key / model），请先在助手面板设置"},
+            status=400,
+        )
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    raw_messages = payload.get("messages")
+    if not isinstance(raw_messages, list) or not raw_messages:
+        return web.json_response({"error": "缺少 messages"}, status=400)
+    # 当前画布 id：快照、挂起的工具都按它隔离，多标签页 / 多画布互不干扰
+    canvas_id = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
+    # 让 list_nodes / get_node / generate 这些工具读到同一张画布的快照
+    _current_canvas.set(canvas_id)
+
+    def sse(obj):
+        # 必须是 bytes：aiohttp 的 StreamResponse.write() 只收 bytes / bytearray / memoryview，
+        # 传 str 会抛 AssertionError，异常被外层吞掉后流直接结束，前端一帧都收不到
+        return (f"data: {json.dumps(obj, ensure_ascii=False)}" + "\n\n").encode("utf-8")
+
+    # prepare 之前的任何异常都直接以 JSON 错误返回，避免前端拿到空流
+    try:
+        use_vision = bool(cfg.get("vision")) and any(
+            isinstance(item, dict) and isinstance(item.get("images"), list) and item["images"]
+            for item in raw_messages
+        )
+        messages = _build_messages(raw_messages, cfg, use_vision, canvas_id)
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        return web.json_response({"error": f"组装请求失败: {exc}"}, status=500)
+
+    resp = web.StreamResponse(
+        headers={
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
+    await resp.prepare(request)
+
+    # 本次请求专用的思考缓冲（不能共享，否则并发对话会串内容）
+    think_buf = {"on": False, "text": ""}
+    # 本次请求自己注册的等待键：断连时只清这些，
+    # 不能 clear() 全局——另一个标签页可能正等着它自己的确认卡
+    mine = set()
+    timeout = aiohttp.ClientTimeout(sock_connect=15, sock_read=180)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for _round in range(_agent_tools.MAX_TOOL_ROUNDS):
+                body = {"model": model, "messages": messages, "stream": True}
+                body["tools"] = _agent_tools.tool_specs()
+                body["tool_choice"] = "auto"
+                if cfg.get("thinking"):
+                    body["enable_thinking"] = True
+                    body["incremental_output"] = True
+                think_buf["on"] = False
+                think_buf["text"] = ""
+
+                tool_calls = []
+                # 本轮模型说的正文：回填历史时要带上，否则下一轮模型不知道
+                # 自己刚说过什么，会把同一句话换个说法再讲一遍（表现为回答重复）
+                round_text = []
+                finish_reason = None
+                async with session.post(
+                    f"{base_url}/chat/completions",
+                    json=body,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                ) as upstream:
+                    if upstream.status != 200:
+                        err_body = (await upstream.text())[:300]
+                        # 正常对话不打日志（一次问答能刷好几行），只在出错时留一条线索
+                        print(
+                            f"[Infinite-Canvas] 上游返回 {upstream.status}: {err_body[:200]}",
+                            flush=True,
+                        )
+                        await resp.write(sse({"error": f"上游服务返回 {upstream.status}: {err_body}"}))
+                        await resp.write_eof()
+                        return resp
+                    async for line in upstream.content:
+                        text = line.decode("utf-8", "replace").strip()
+                        if not text.startswith("data:"):
+                            continue
+                        data = text[len("data:"):].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except Exception:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        if choices[0].get("finish_reason"):
+                            finish_reason = choices[0]["finish_reason"]
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        content = delta.get("content") or ""
+                        if content:
+                            reasoning, content = _split_think(reasoning, content, think_buf)
+                            if reasoning:
+                                await resp.write(sse({"reasoning": reasoning}))
+                            if content:
+                                round_text.append(content)
+                                await resp.write(sse({"delta": content}))
+                        # 累积工具调用分片：流式下 arguments 也是分片给的
+                        for tc in delta.get("tool_calls") or []:
+                            idx = tc.get("index", 0)
+                            while len(tool_calls) <= idx:
+                                tool_calls.append({"id": "", "name": "", "arguments": ""})
+                            slot = tool_calls[idx]
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                slot["arguments"] += fn["arguments"]
+
+                # 模型不再调工具：回答完毕，结束循环
+                if finish_reason != "tool_calls" or not tool_calls:
+                    break
+
+                # 把模型的 tool_calls 消息塞回历史，再逐个执行拿结果。
+                # content 要带上本轮说过的正文：置空的话下一轮模型不知道自己
+                # 已经说过「已提交」，会把同一句换个说法再答一遍
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": "".join(round_text) or None,
+                        "tool_calls": [
+                            {
+                                "id": tc["id"] or f"call_{_round}_{i}",
+                                "type": "function",
+                                "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"},
+                            }
+                            for i, tc in enumerate(tool_calls)
+                        ],
+                    }
+                )
+                for i, tc in enumerate(tool_calls):
+                    call_id = tc["id"] or f"call_{_round}_{i}"
+                    # 模型偶尔会在工具名里带空格 / 换行，不 strip 会落到「未知工具」
+                    name = str(tc["name"] or "").strip()
+                    try:
+                        args = json.loads(tc["arguments"] or "{}")
+                    except Exception:
+                        args = {}
+                    if not isinstance(args, dict):
+                        args = {}
+
+                    if _agent_tools.is_show_tool(name):
+                        # 展示类：素材本来就在磁盘上，不跑工作流，直接推给前端显示
+                        await resp.write(
+                            sse({"tool_start": {"id": call_id, "name": name, "args": args}})
+                        )
+                        ok, payload = _agent_tools.exec_show_asset(args)
+                        if ok:
+                            await resp.write(
+                                sse(
+                                    {
+                                        "result": {
+                                            "title": payload.get("title") or "素材",
+                                            "images": payload["images"],
+                                            "texts": payload["texts"],
+                                        }
+                                    }
+                                )
+                            )
+                            result = {
+                                "ok": True,
+                                "shown": len(payload["images"]),
+                                "texts": len(payload["texts"]),
+                                "missing": payload.get("missing") or [],
+                                "note": "文件已经直接显示在对话里了，不用再贴路径",
+                            }
+                        else:
+                            error_text = str(payload.get("error") or "找不到素材")
+                            await resp.write(
+                                sse(
+                                    {
+                                        "tool_fail": {
+                                            "id": call_id,
+                                            "name": name,
+                                            "error": error_text,
+                                        }
+                                    }
+                                )
+                            )
+                            result = {"error": error_text}
+                    elif _agent_tools.is_generate_tool(name):
+                        # 生成类：后端直接跑工作流，产物推给前端显示在对话里。
+                        # 不给确认卡——用户说「画一张」就是要看到结果，多一步点击反而打断
+                        await resp.write(
+                            sse({"tool_start": {"id": call_id, "name": name, "args": args}})
+                        )
+                        # 生成期间一个字节都不发，反代（nginx 默认 proxy_read_timeout 60s）
+                        # 会把连接掐掉，前端只看到「连接中断」。定期写一个 SSE 注释帧续命
+                        stop_ping = asyncio.Event()
+                        pinger = asyncio.create_task(_keepalive(resp, stop_ping))
+                        try:
+                            ok, payload = await _agent_tools.exec_generate(args, request)
+                        finally:
+                            stop_ping.set()
+                            pinger.cancel()
+                            await asyncio.gather(pinger, return_exceptions=True)
+                        if ok:
+                            await resp.write(
+                                sse(
+                                    {
+                                        "result": {
+                                            "workflow": payload["workflow"],
+                                            "images": payload["images"],
+                                            "texts": payload["texts"],
+                                        }
+                                    }
+                                )
+                            )
+                            # 回给模型的只是摘要：文件引用对模型没用，白占 token
+                            result = {
+                                "ok": True,
+                                "workflow": payload["workflow"],
+                                "images": len(payload["images"]),
+                                "texts": len(payload["texts"]),
+                                "note": "产物已经直接显示在对话里了，不用再贴路径或链接",
+                            }
+                            ignored = payload.get("ignored") or []
+                            if ignored:
+                                # 提示词库里的 JSON 结构常带着 wh_ratio 这类不是工作流字段的键，
+                                # 静默忽略会让模型以为设置成功了，这里明确告诉它没生效
+                                result["ignored"] = ignored
+                                result["note"] += (
+                                    f"；这些参数不是该工作流的字段、没有应用：{'、'.join(ignored)}"
+                                    "（要改比例 / 尺寸，先用 get_workflow_fields 查真实字段名和可选值）"
+                                )
+                        else:
+                            error_text = str(payload.get("error") or "生成失败")
+                            await resp.write(
+                                sse(
+                                    {
+                                        "tool_fail": {
+                                            "id": call_id,
+                                            "name": name,
+                                            "error": error_text,
+                                        }
+                                    }
+                                )
+                            )
+                            result = {"error": error_text}
+                    elif _agent_tools.is_write_tool(name):
+                        command_id = f"{call_id}_{name}"
+                        # 内部等待按「画布 + 命令」建键：两个标签页可能拿到相同的
+                        # call_id，只按命令 id 存会互相抢结果
+                        pending_key = f"{canvas_id}::{command_id}"
+                        # 先把等待注册好再推给前端：前端执行很快，若先推后注册，
+                        # 回传的结果会因为找不到 future 被丢掉
+                        _wait_tool_result(pending_key)
+                        mine.add(pending_key)
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_call": {
+                                        "id": call_id,
+                                        "command_id": command_id,
+                                        "name": name,
+                                        "args": args,
+                                        # 低风险操作前端直接执行，不弹确认卡
+                                        "auto": _agent_tools.is_auto_tool(name),
+                                    }
+                                }
+                            )
+                        )
+                        result = await _await_tool_result(pending_key)
+                    else:
+                        ok, result = _agent_tools.exec_read_tool(name, args)
+                        # 失败原因也推给前端：只在模型那边留一份的话，界面上只剩「失败」两个字，
+                        # 用户分不清是版本不一致、权限问题还是真没找到
+                        #
+                        # detail 是给用户看的结果原文（前端点开轨迹时展开）：
+                        # 之前只回给模型，界面上「查看工作流字段」这类标签点开什么都没有。
+                        # 用 JSON 串传、并截断，避免 list_assets 这种一次几十条把流撑大
+                        detail = ""
+                        if ok:
+                            try:
+                                detail = json.dumps(_cap_detail(result), ensure_ascii=False)
+                            except Exception:
+                                detail = ""
+                            if len(detail) > 4000:
+                                detail = detail[:4000] + "…"
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_done": {
+                                        "id": call_id,
+                                        "name": name,
+                                        "ok": ok,
+                                        "error": "" if ok else str((result or {}).get("error") or ""),
+                                        "detail": detail,
+                                    }
+                                }
+                            )
+                        )
+                        if not isinstance(result, dict):
+                            result = {"result": result}
+
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(result, ensure_ascii=False)[:8000],
+                        }
+                    )
+    except asyncio.CancelledError:
+        # 前端断开（关闭面板 / 点了停止）：只清本次请求挂起的等待
+        for key in mine:
+            future = _pending_tools.pop(key, None)
+            if future is not None and not future.done():
+                future.cancel()
+    except Exception as exc:
+        # 打到 ComfyUI 控制台日志，方便排查；同时写进 SSE 让前端能看到
+        import traceback
+
+        traceback.print_exc()
+        try:
+            await resp.write(sse({"error": f"请求 AI 服务失败: {exc}"}))
+        except Exception:
+            pass
+    await resp.write_eof()
+    return resp
+
+
+async def agent_tool_result(request):
+    """前端执行完写类工具后回传结果，唤醒挂起的工具循环"""
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+    command_id = str(payload.get("command_id") or "")
+    if not command_id:
+        return web.json_response({"error": "缺少 command_id"}, status=400)
+    canvas_id = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        result = {"result": result}
+    ok = resolve_tool_result(f"{canvas_id}::{command_id}", result)
+    return web.json_response({"ok": ok})

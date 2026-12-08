@@ -799,7 +799,7 @@ function measureStage() {
   const stage = stageEl.value;
   const inner = stageInnerEl.value;
   if (!stage || !inner) return;
-  const node = inner.querySelector(".demo-node");
+  const node = inner.querySelector(".workflow-node");
   const panel = inner.querySelector(".node-panel");
   if (!node) return;
 

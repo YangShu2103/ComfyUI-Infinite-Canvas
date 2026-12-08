@@ -1,6 +1,6 @@
 <template>
   <div
-    class="demo-node"
+    class="workflow-node"
     :class="{
       'is-connect-hot': connectHot,
       'is-connecting': connecting,
@@ -821,7 +821,7 @@ const props = defineProps({
 // 点参数名则要求中间的图形预览定位到对应节点
 const emit = defineEmits(["reorder-fields", "focus-node"]);
 
-const flow = useVueFlow("demo");
+const flow = useVueFlow("canvas");
 
 // 悬停节点时显示上方扇形操作；离开后延迟收起，留出走到按钮上的时间
 const actionHover = ref(false);
@@ -2375,7 +2375,7 @@ async function run() {
 </script>
 
 <style scoped>
-.demo-node {
+.workflow-node {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2388,15 +2388,15 @@ async function run() {
   box-shadow: 0 6px 18px var(--c-shadow);
 }
 
-/* 选中态由 Vue Flow 挂在外部节点容器上，作用到最后一级 .demo-node */
-.vue-flow__node.selected .demo-node {
+/* 选中态由 Vue Flow 挂在外部节点容器上，作用到最后一级 .workflow-node */
+.vue-flow__node.selected .workflow-node {
   border-color: var(--c-accent);
 }
 
 /* 预览模式（工作流配置右侧）：不挂 Handle，用伪元素补出左右两个半圆端口，
    外观和画布上一致，但不参与连线 */
-.demo-node.is-preview::before,
-.demo-node.is-preview::after {
+.workflow-node.is-preview::before,
+.workflow-node.is-preview::after {
   content: "";
   position: absolute;
   top: 50%;
@@ -2408,19 +2408,19 @@ async function run() {
   pointer-events: none;
 }
 
-.demo-node.is-preview::before {
+.workflow-node.is-preview::before {
   left: -10px;
   clip-path: inset(0 50% 0 0);
 }
 
-.demo-node.is-preview::after {
+.workflow-node.is-preview::after {
   right: -10px;
   clip-path: inset(0 0 0 50%);
 }
 
 /* 预览模式下舞台高度是固定的，参数一多面板就会顶出可视区。
    超过上限时让面板内部滚动：节点本体保持可读大小，参数也不会丢 */
-.demo-node.is-preview .node-panel {
+.workflow-node.is-preview .node-panel {
   max-height: var(--preview-panel-max, none);
   overflow-y: auto;
   /* 滚动条细一点，别在缩放后的面板里显得笨重 */
@@ -2430,15 +2430,15 @@ async function run() {
 
 /* 面板是纵向 flex，限高后子项默认会被压扁而不是溢出——
    这样既滚不动、也量不到真实内容高度，所以一律关掉收缩 */
-.demo-node.is-preview .node-panel > * {
+.workflow-node.is-preview .node-panel > * {
   flex-shrink: 0;
 }
 
-.demo-node.is-preview .node-panel::-webkit-scrollbar {
+.workflow-node.is-preview .node-panel::-webkit-scrollbar {
   width: 6px;
 }
 
-.demo-node.is-preview .node-panel::-webkit-scrollbar-thumb {
+.workflow-node.is-preview .node-panel::-webkit-scrollbar-thumb {
   border-radius: 3px;
   background: var(--c-line);
 }
@@ -2453,7 +2453,7 @@ async function run() {
 }
 
 /* 拉线时整块节点都是连接热区，悬停给出可连接的视觉反馈 */
-.demo-node.is-connect-hot:hover {
+.workflow-node.is-connect-hot:hover {
   border-color: var(--c-accent);
   box-shadow: 0 0 0 2px var(--c-accent-weak), 0 6px 18px var(--c-shadow);
 }
@@ -2729,7 +2729,7 @@ async function run() {
 }
 
 /* 鼠标进入节点任意位置就提示这里是上传热区，不用精确移到按钮上 */
-.demo-node:hover .node-upload,
+.workflow-node:hover .node-upload,
 .node-upload:hover {
   border-color: color-mix(in srgb, var(--c-accent) 45%, var(--c-line));
   background: var(--c-accent-weak);
@@ -3024,7 +3024,7 @@ async function run() {
 /* 选中 / 拉线中 / 已连接 / 鼠标悬停节点时显示 */
 .vue-flow__handle.node-port.is-on,
 .vue-flow__handle.node-port.is-connected,
-.demo-node:hover .vue-flow__handle.node-port {
+.workflow-node:hover .vue-flow__handle.node-port {
   opacity: 1;
 }
 
@@ -3074,26 +3074,26 @@ async function run() {
 
 .vue-flow__handle.node-port.is-on .port-hit,
 .vue-flow__handle.node-port.is-connected .port-hit,
-.demo-node:hover .vue-flow__handle.node-port .port-hit {
+.workflow-node:hover .vue-flow__handle.node-port .port-hit {
   pointer-events: all;
 }
 
 /* 拉线时只显示能落线的一侧（is-on 由拉线方向决定）：另一侧连"已连接"和悬停都不再亮，
    右侧出口在拉线过程中等于不存在，也就不会让人以为可以落在同一侧 */
-.demo-node.is-connecting .vue-flow__handle.node-port {
+.workflow-node.is-connecting .vue-flow__handle.node-port {
   opacity: 0;
   pointer-events: none;
 }
 
-.demo-node.is-connecting .vue-flow__handle.node-port.is-on {
+.workflow-node.is-connecting .vue-flow__handle.node-port.is-on {
   opacity: 1;
 }
 
-.demo-node.is-connecting .vue-flow__handle.node-port .port-hit {
+.workflow-node.is-connecting .vue-flow__handle.node-port .port-hit {
   pointer-events: none;
 }
 
-.demo-node.is-connecting .vue-flow__handle.node-port.is-on .port-hit {
+.workflow-node.is-connecting .vue-flow__handle.node-port.is-on .port-hit {
   pointer-events: all;
 }
 
@@ -3121,7 +3121,7 @@ async function run() {
   transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
-.demo-node:hover .node-delete {
+.workflow-node:hover .node-delete {
   opacity: 1;
   pointer-events: all;
 }
@@ -3151,7 +3151,7 @@ async function run() {
   transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
 
-.demo-node:hover .node-resize {
+.workflow-node:hover .node-resize {
   opacity: 1;
   pointer-events: all;
 }
@@ -3576,21 +3576,21 @@ async function run() {
 }
 
 /* 预览模式：参数可以拖动调整顺序，抓手在字段名上（输入框里拖动仍然是选文字） */
-.demo-node.is-preview .panel-field {
+.workflow-node.is-preview .panel-field {
   position: relative;
 }
 
-.demo-node.is-preview .panel-field-label {
+.workflow-node.is-preview .panel-field-label {
   cursor: grab;
   user-select: none;
 }
 
-.demo-node.is-preview .panel-field.is-dragging {
+.workflow-node.is-preview .panel-field.is-dragging {
   opacity: 0.35;
 }
 
 /* 落点提示：拖到哪个格子，就插到那个格子的位置 */
-.demo-node.is-preview .panel-field.is-drop-target::before {
+.workflow-node.is-preview .panel-field.is-drop-target::before {
   content: "";
   position: absolute;
   left: -7px;
@@ -3603,7 +3603,7 @@ async function run() {
 }
 
 /* 没有名字的字段：抓手挪到右上角，不然预览模式下拖不动 */
-.demo-node.is-preview .panel-field-grip {
+.workflow-node.is-preview .panel-field-grip {
   position: absolute;
   top: -2px;
   right: 0;
@@ -3613,13 +3613,13 @@ async function run() {
   opacity: 0.55;
 }
 
-.demo-node.is-preview .panel-field-grip:hover {
+.workflow-node.is-preview .panel-field-grip:hover {
   opacity: 1;
 }
 
 /* 落点在最后：容器尾部补一条线。它是个 flex 项，紧跟在最后一个字段后面，
    拖到最后一行右边的空白时也能看出「会放到这里」 */
-.demo-node.is-preview .panel-fields.is-drop-end::after {
+.workflow-node.is-preview .panel-fields.is-drop-end::after {
   content: "";
   flex: 0 0 2px;
   align-self: stretch;

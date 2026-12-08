@@ -1,0 +1,278 @@
+"""与 ComfyUI 通信：地址解析、队列与历史查询、产出收集。"""
+
+import asyncio
+import os
+import time
+from .library import _AUDIO_EXTS, _VIDEO_EXTS, _asset_path
+from .settings import _load_settings
+
+
+# 节点定义的下拉选项按「地址|类名」缓存，配置面板反复打开时不再请求 ComfyUI
+_NODE_INPUTS_CACHE = {}
+
+
+def _comfy_base(request):
+    """后端访问 ComfyUI 自身接口用的地址
+
+    经反向代理（https 域名）打开画布时，request.url.origin 是公网域名，
+    服务端再回环请求它往往被代理挡掉（表现为 Server disconnected），
+    所以优先走本机 127.0.0.1 + 本进程监听的端口。
+    """
+    try:
+        from server import PromptServer
+
+        port = getattr(PromptServer.instance, "port", None)
+        if port:
+            return f"http://127.0.0.1:{int(port)}"
+    except Exception:
+        pass
+    configured = _load_settings().get("comfy_address", "")
+    if configured:
+        return configured.rstrip("/")
+    return str(request.url.origin())
+
+
+def _prompt_error(body):
+    """整理 ComfyUI /prompt 的校验错误。
+
+    真正的定位信息在 node_errors 里（哪个节点、哪个输入、允许哪些值），
+    error.message 往往只有一句「Prompt outputs failed validation」、details 还是空的。
+    只取 message 的话，用户和模型都看不出错在哪，只能瞎猜。
+    """
+    if not isinstance(body, dict):
+        return "提交工作流失败"
+    parts = []
+    error = body.get("error")
+    if isinstance(error, dict):
+        message = str(error.get("message") or error.get("type") or "提交失败")
+        details = str(error.get("details") or "").strip()
+        parts.append(f"{message}: {details}" if details else message)
+    elif isinstance(error, str):
+        parts.append(error)
+
+    node_errors = body.get("node_errors")
+    if isinstance(node_errors, dict):
+        for node_id, info in list(node_errors.items())[:6]:
+            if not isinstance(info, dict):
+                continue
+            class_type = str(info.get("class_type") or "")
+            label = f"节点 {node_id}" + (f"（{class_type}）" if class_type else "")
+            for item in (info.get("errors") or [])[:3]:
+                if not isinstance(item, dict):
+                    continue
+                line = str(item.get("details") or item.get("message") or "").strip()
+                if line:
+                    parts.append(f"{label}: {line}")
+
+    return "；".join(parts) if parts else "提交工作流失败"
+
+
+async def _wait_outputs(session, origin, prompt_id, timeout=180):
+    """轮询 /history：完成返回 outputs，失败返回 error，未完成返回 running"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        async with session.get(f"{origin}/history/{prompt_id}") as response:
+            data = await response.json(content_type=None)
+        entry = data.get(prompt_id) if isinstance(data, dict) else None
+        if isinstance(entry, dict):
+            status = entry.get("status") or {}
+            if status.get("status_str") == "error":
+                messages = status.get("messages") or []
+                for item in messages:
+                    if isinstance(item, list) and item and item[0] == "execution_error":
+                        return {
+                            "status": "error",
+                            "error": str((item[1] or {}).get("exception_message") or "执行失败"),
+                        }
+                return {"status": "error", "error": "工作流执行失败"}
+            if status.get("status_str") == "success" or status.get("completed") or entry.get("outputs"):
+                return {"status": "done", "outputs": entry.get("outputs") or {}}
+        await asyncio.sleep(0.4)
+    return {"status": "running"}
+
+
+def _queue_prompt_id(item):
+    """ComfyUI /queue 的条目是数组，第 1 项是 prompt_id"""
+    if isinstance(item, (list, tuple)) and len(item) > 1:
+        return str(item[1])
+    if isinstance(item, dict):
+        return str(item.get("prompt_id") or "")
+    return ""
+
+
+async def _queue_state(session, origin, prompt_id):
+    """在 ComfyUI 队列里定位任务：running / queued（带排队序号）"""
+    async with session.get(f"{origin}/queue") as response:
+        data = await response.json(content_type=None)
+    if not isinstance(data, dict):
+        return None
+    for item in data.get("queue_running") or []:
+        if _queue_prompt_id(item) == prompt_id:
+            return {"status": "running"}
+    for index, item in enumerate(data.get("queue_pending") or []):
+        if _queue_prompt_id(item) == prompt_id:
+            return {"status": "queued", "position": index + 1}
+    return None
+
+
+def _history_files(outputs):
+    """把 /history 的 outputs 摊平成素材列表
+
+    outputs 是按节点分组的：{ 节点id: { images: [{filename, subfolder, type}], ... } }，
+    同一个文件被多个节点输出时只保留一条。
+    """
+    files = []
+    seen = set()
+    for value in (outputs or {}).values():
+        if not isinstance(value, dict):
+            continue
+        for items in value.values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict) or not item.get("filename"):
+                    continue
+                ref = {
+                    "filename": str(item["filename"]),
+                    "subfolder": str(item.get("subfolder") or ""),
+                    "type": str(item.get("type") or "output"),
+                }
+                token = (ref["type"], ref["subfolder"], ref["filename"])
+                if token in seen:
+                    continue
+                seen.add(token)
+                # 带上 mtime 给前端做缓存版本：同名文件重新生成后能换掉旧缩略图 / 旧视频
+                try:
+                    path = _asset_path(ref["type"], ref["subfolder"], ref["filename"])
+                    if path:
+                        ref["updated"] = int(os.stat(path).st_mtime)
+                except OSError:
+                    pass
+                files.append(ref)
+    return files
+
+
+def _history_times(status):
+    """从 status.messages 里取开始/结束时间（毫秒时间戳），拿不到就返回 None"""
+    started = None
+    finished = None
+    for item in (status or {}).get("messages") or []:
+        if not isinstance(item, list) or len(item) < 2 or not isinstance(item[1], dict):
+            continue
+        stamp = item[1].get("timestamp")
+        if not isinstance(stamp, (int, float)):
+            continue
+        if item[0] == "execution_start" and started is None:
+            started = stamp
+        elif item[0] in ("execution_success", "execution_error", "execution_interrupted"):
+            finished = stamp
+    return started, finished
+
+
+def _history_item(prompt_id, entry):
+    """把 /history 的一条记录整理成任务队列面板需要的样子"""
+    status = entry.get("status") or {}
+    started, finished = _history_times(status)
+    state = status.get("status_str") or ("success" if status.get("completed") else "unknown")
+    error = ""
+    interrupted = False
+    for item in status.get("messages") or []:
+        if not isinstance(item, list) or not item:
+            continue
+        if item[0] == "execution_interrupted":
+            interrupted = True
+        elif item[0] == "execution_error" and not error:
+            detail = item[1] if len(item) > 1 and isinstance(item[1], dict) else {}
+            error = str(detail.get("exception_message") or "执行失败")
+    # 手动停止的任务 status_str 也是 error，单独标出来，面板上别显示成执行失败
+    if interrupted:
+        state = "interrupted"
+    duration = None
+    if started and finished and finished >= started:
+        duration = round((finished - started) / 1000, 2)
+    return {
+        "promptId": prompt_id,
+        "status": state,
+        "startedAt": started,
+        "finishedAt": finished or started,
+        "duration": duration,
+        "error": error,
+        "files": _history_files(entry.get("outputs")),
+    }
+
+
+def _output_kind(filename):
+    lowered = filename.lower()
+    if lowered.endswith(_VIDEO_EXTS):
+        return "video"
+    if lowered.endswith(_AUDIO_EXTS):
+        return "audio"
+    return "image"
+
+
+def _collect_outputs(outputs):
+    """把执行产物整理成素材描述（文件留在 ComfyUI 的 output 目录，
+    真正被当作输入提交时再接入 input 目录）"""
+    result = []
+    seen = set()
+    for _node_id, node_output in (outputs or {}).items():
+        if not isinstance(node_output, dict):
+            continue
+        for key in ("images", "gifs", "videos", "audio"):
+            for item in node_output.get(key) or []:
+                if not isinstance(item, dict) or not item.get("filename"):
+                    continue
+                # 加载类节点（如 VHS_LoadVideo）会把已上传的输入文件也列进 outputs，
+                # 那不是本次产物，直接跳过，避免运行后多出一份参考素材
+                if item.get("type") == "input":
+                    continue
+                filename = item["filename"]
+                # 同一个文件可能被多个节点/多个 key 同时报告，只保留一条
+                dedupe_key = (item.get("type", "output"), item.get("subfolder", ""), filename)
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                result.append(
+                    {
+                        "name": filename,
+                        "filename": filename,
+                        "subfolder": item.get("subfolder", ""),
+                        "type": item.get("type", "output"),
+                        "kind": _output_kind(filename),
+                    }
+                )
+    return result
+
+
+def _collect_texts(outputs):
+    """收集文本类产物（SaveText 等节点）：返回按节点顺序去重后的文本列表
+
+    ComfyUI 里文本产物可能挂在 outputs[节点] 的 text / ui.text 上，
+    值可能是字符串，也可能是字符串数组，这里都摊平。
+    """
+    texts = []
+    seen = set()
+
+    def push(value):
+        if isinstance(value, str):
+            items = [value]
+        elif isinstance(value, list):
+            items = value
+        else:
+            return
+        for item in items:
+            if not isinstance(item, str) or not item.strip() or item in seen:
+                continue
+            seen.add(item)
+            texts.append(item)
+
+    for node_output in (outputs or {}).values():
+        if not isinstance(node_output, dict):
+            continue
+        for key in ("text", "texts", "string", "strings"):
+            push(node_output.get(key))
+        ui = node_output.get("ui")
+        if isinstance(ui, dict):
+            for key in ("text", "texts", "string"):
+                push(ui.get(key))
+    return texts

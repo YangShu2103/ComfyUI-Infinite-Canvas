@@ -90,7 +90,7 @@ const props = defineProps({
 });
 
 const graph = inject("canvasGraph");
-const flow = useVueFlow("demo");
+const flow = useVueFlow("canvas");
 
 // 旧画布里的时间线节点可能没有 timeline 字段，挂载时补一份空结构
 if (!props.data.timeline) props.data.timeline = createTimeline();

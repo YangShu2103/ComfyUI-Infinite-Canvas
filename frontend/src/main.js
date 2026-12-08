@@ -5,9 +5,13 @@ import "./styles/base.css";
 import App from "./App.vue";
 import { useTheme } from "./composables/useTheme.js";
 import { hydrateKeymap } from "./keymap.js";
+import { installAutofillGuard } from "./autofill.js";
 
 // 挂载前先应用主题，避免刷新时闪一下默认暗色
 useTheme();
+// 关掉浏览器自动填充：不然点 API Key 会弹「已保存的账号密码」，
+// 底部搜索框还会被填进手机号
+installAutofillGuard();
 
 createApp(App).mount("#app");
 

@@ -151,6 +151,12 @@ function defaultWorkflow() {
   return workflowNames[0] || "";
 }
 
+// agent 建节点前调用：确保工作流列表已加载，返回可用工作流名
+async function ensureWorkflows() {
+  await loadWorkflowNames(true);
+  return workflowNames[0] || "";
+}
+
 // 配置页调整顺序后，下一次建节点直接用新顺序
 if (typeof window !== "undefined") {
   window.addEventListener("infinite-canvas:workflows-changed", () => {
@@ -198,7 +204,7 @@ function mediaKeyOf(node) {
 }
 
 export function useGraph() {
-  const flow = useVueFlow("demo");
+  const flow = useVueFlow("canvas");
 
   const nodes = ref([]);
   const edges = ref([]);
@@ -259,13 +265,29 @@ export function useGraph() {
 
   // 手动改名后不再被产物文件名覆盖
   function renameNode(nodeId, name) {
-    const node = nodes.value.find((item) => item.id === nodeId);
+    // 必须走 Vue Flow 的 store：addNode() 用的是 flow.addNodes()，而 v-model 绑定的
+    // nodes 要等到下一个 tick 才同步过来。如果这里查 nodes.value，刚建好的节点会查不到，
+    // 改名静默失败（AI 助手「建节点 → 立刻按标题操作」就是这么断的）
+    const node = flow.findNode(nodeId) || nodes.value.find((item) => item.id === nodeId);
     if (!node) return "";
     const clean = String(name || "").trim();
     if (!clean) return node.data.title || "";
     node.data.title = clean;
     node.data.autoTitle = false;
     return clean;
+  }
+
+  // 按 id 找节点：走 store，刚 addNode 的节点立刻能拿到
+  function findNode(nodeId) {
+    return flow.findNode(nodeId) || null;
+  }
+
+  // 按标题找节点：同样走 store，理由同上。
+  // 标题为空 / 找不到都返回 null，调用方自己决定怎么报错
+  function findNodeByTitle(title) {
+    const clean = String(title || "").trim();
+    if (!clean) return null;
+    return flow.getNodes.value.find((node) => (node.data?.title || "") === clean) || null;
   }
 
   // 预处理节点：分镜各自保存素材、提示词、工作流与参数；
@@ -312,7 +334,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         selected: true,
         position: {
           x: Math.round(position.x - NODE_WIDTH / 2),
@@ -383,6 +405,17 @@ export function useGraph() {
 
   // 把一条提示词写进节点：文本节点直接替换正文，普通节点写进工作流的提示词字段
   // 字段定义不在节点数据里（由每个节点自己按工作流拉取），这里走同一份缓存
+  // 参数统一从这里写：v-model 绑定的 nodes 与 Vue Flow store 里的节点
+  // 有可能是两个对象，只写 store 的话，快照上报（读 nodes）会看不到刚设置的参数，
+  // 助手就会得出「参数是空的、提示词没存上」的错误结论
+  function writeParams(nodeId, params) {
+    const node = flow.findNode(nodeId);
+    if (node) node.data.params = params;
+    const model = nodes.value.find((item) => item.id === nodeId);
+    if (model && model !== node) model.data.params = params;
+    return true;
+  }
+
   async function setNodePrompt(nodeId, text) {
     const node = flow.findNode(nodeId);
     if (!node || !text) return false;
@@ -390,13 +423,13 @@ export function useGraph() {
       node.data.text = text;
       return true;
     }
-    if (node.type !== "demo") return false;
+    if (node.type !== "workflow") return false;
     const fields = await fetchWorkflowFields(node.data.workflow);
     const field = fields.find((item) => item.type === "textarea" || item.type === "text");
     if (!field) return false;
     const params = { ...(node.data.params || {}) };
     params[field.nodeId] = { ...(params[field.nodeId] || {}), [field.key]: text };
-    node.data.params = params;
+    writeParams(nodeId, params);
     return true;
   }
 
@@ -704,7 +737,7 @@ export function useGraph() {
     if (!w || !h) return false;
     // 素材加载期间节点可能已被删除；时间线 / 预处理 / 文本节点有自己的布局，不能被素材比例改尺寸
     const node = flow.findNode(nodeId);
-    if (!node || node.type !== "demo") return false;
+    if (!node || node.type !== "workflow") return false;
 
     const ratio = h / w;
     let width = Math.max(NODE_WIDTH, Number(node.data.w) || NODE_WIDTH);
@@ -764,7 +797,7 @@ export function useGraph() {
       ...nodes.value,
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: {
           x: Math.round(position.x - NODE_WIDTH / 2),
           y: Math.round(position.y - NODE_HEIGHT / 2),
@@ -799,7 +832,9 @@ export function useGraph() {
 
   // 往已有节点上继续追加素材（同样先放本地占位，后台补传）
   function appendMedia(nodeId, files) {
-    const node = nodes.value.find((item) => item.id === nodeId);
+    // 和 renameNode 一样必须走 store：addNode() 刚建好的节点还在 flow 里，
+    // nodes.value 要等下一个 tick 才同步，查这里会「节点不见了」
+    const node = flow.findNode(nodeId) || nodes.value.find((item) => item.id === nodeId);
     if (!node) return false;
     // 预处理节点：素材先落到总素材区，由用户手动拖进分镜
     if (node.type === "preprocess") {
@@ -823,11 +858,28 @@ export function useGraph() {
     return true;
   }
 
+  // 清空 / 替换节点自身的素材：重新运行前丢弃旧产物用。
+  // 和 writeParams 一样要写两份（store 与 v-model），否则快照和面板看到的是旧素材
+  function setNodeMedia(nodeId, items) {
+    const node = flow.findNode(nodeId) || nodes.value.find((item) => item.id === nodeId);
+    if (!node) return false;
+    const next = Array.isArray(items) ? items : [];
+    node.data.media = next;
+    node.data.index = 0;
+    const model = nodes.value.find((item) => item.id === nodeId);
+    if (model && model !== node) {
+      model.data.media = next;
+      model.data.index = 0;
+    }
+    return true;
+  }
+
   // 直接把已构造好的媒体项追加到节点（执行产物走这里，不再经过上传）
   function appendItems(nodeId, items) {
     if (!items || !items.length) return false;
 
-    const node = nodes.value.find((item) => item.id === nodeId);
+    // 同 appendMedia：刚 addNode 出来的节点只在 flow 的 store 里，nodes.value 还没同步
+    const node = flow.findNode(nodeId) || nodes.value.find((item) => item.id === nodeId);
     if (!node) return false;
     if (node.type === "preprocess") {
       const added = uniqueByName(node.data.pool, items);
@@ -876,10 +928,81 @@ export function useGraph() {
       const ny = Number(node.position?.y) || 0;
       return x < nx + w && nx < x + width && y < ny + h && ny < y + height;
     };
-    for (let guard = 0; guard < 200 && nodes.value.some(hit); guard += 1) {
+    // 用 store 里的节点做占用检测：addNode() 刚建好的节点还在 store 里，
+    // nodes.value 要等下一个 tick 才同步，否则连着建两个会算成同一块空位
+    const occupied = flow.getNodes.value || nodes.value;
+    for (let guard = 0; guard < 200 && occupied.some(hit); guard += 1) {
       y += height + NODE_GAP_Y;
     }
     return y;
+  }
+
+  // 当前视窗的中心点（flow 坐标）。
+  // 注意：flow.viewportRef 指向的是 .vue-flow__viewport（被 translate/scale 改过的
+  // 内容层），它的 rect 会随内容大小变化，不能拿来当「可见区域」。
+  // 这里用 Vue Flow 自己量出来的容器尺寸 + 外层容器原点，再扣掉左侧浮层（对话面板）占的宽度。
+  function viewportCenter() {
+    let outerRect = null;
+    try {
+      const el = flow.viewportRef?.value || flow.viewportRef;
+      outerRect = el?.closest?.(".vue-flow")?.getBoundingClientRect() || null;
+    } catch {
+      outerRect = null;
+    }
+    const dims = flow.dimensions?.value || {};
+    const originLeft = outerRect?.left || 0;
+    const originTop = outerRect?.top || 0;
+    const width = dims.width || outerRect?.width || window.innerWidth;
+    const height = dims.height || outerRect?.height || window.innerHeight;
+
+    // 对话面板是浮在画布上的：把被它盖住的左边一条排除，取真正看得见的那块的中心
+    let left = originLeft;
+    let visible = width;
+    try {
+      const panel = document.querySelector(".agent-panel");
+      if (panel) {
+        const pr = panel.getBoundingClientRect();
+        const covered = pr.right - originLeft;
+        if (covered > 0 && covered < width) {
+          left = originLeft + covered;
+          visible = width - covered;
+        }
+      }
+    } catch {
+      /* 面板取不到就按整块算 */
+    }
+
+    return flow.screenToFlowCoordinate({
+      x: left + visible / 2,
+      y: originTop + height / 2,
+    });
+  }
+
+  // 在「当前视窗」里给新节点找一块空位：先试视窗中心，中间被占了就往右挪，
+  // 右边一排也满了再往下挪一行。返回 addNode() 需要的位置（中心偏上）。
+  function slotInView(width = NODE_WIDTH, height = NODE_HEIGHT) {
+    const center = viewportCenter();
+    const left = Math.round(center.x - width / 2);
+    const top = Math.round(center.y - height / 2);
+    const occupied = flow.getNodes.value || nodes.value;
+    const taken = (x, y) =>
+      occupied.some((node) => {
+        const w = Math.max(NODE_WIDTH, Number(node.data?.w) || NODE_WIDTH);
+        const h = Math.max(NODE_HEIGHT, Number(node.data?.h) || NODE_HEIGHT);
+        const nx = Number(node.position?.x) || 0;
+        const ny = Number(node.position?.y) || 0;
+        return x < nx + w && nx < x + width && y < ny + h && ny < y + height;
+      });
+    const stepX = width + NODE_GAP_Y;
+    const stepY = height + NODE_GAP_Y;
+    for (let row = 0; row < 8; row += 1) {
+      for (let col = 0; col < 6; col += 1) {
+        const x = Math.round(left + col * stepX);
+        const y = Math.round(top + row * stepY);
+        if (!taken(x, y)) return { x: x + Math.round(width / 2), y: y + 36 };
+      }
+    }
+    return { x: left + Math.round(width / 2), y: top + 36 };
   }
 
   // 下游节点的落位：第一个紧贴源节点右侧，之后在同一列里往下排开。
@@ -913,7 +1036,7 @@ export function useGraph() {
       ...nodes.value,
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: slot,
         data: {
           ...baseData(`${nodeSeq}`),
@@ -1105,7 +1228,7 @@ export function useGraph() {
         const { media, inputMedia, ...rest } = data;
         return {
           id: node.id,
-          type: node.type || "demo",
+          type: node.type || "workflow",
           position: {
             x: Math.round(node.position?.x || 0),
             y: Math.round(node.position?.y || 0),
@@ -1158,7 +1281,7 @@ export function useGraph() {
       } : {};
       return {
         id: node.id,
-        type: node.type || "demo",
+        type: node.type || "workflow",
         position: { ...node.position },
         data: {
           ...data,
@@ -1215,7 +1338,7 @@ export function useGraph() {
         const data = toRaw(node.data) || {};
         return {
           id: node.id,
-          type: node.type || "demo",
+          type: node.type || "workflow",
           position: { x: node.position.x, y: node.position.y },
           data: {
             ...data,
@@ -1267,9 +1390,12 @@ export function useGraph() {
     flushUndo();
     const loadedNodes = (canvas.nodes || []).map((node) => {
       const data = node.data || {};
+      // 旧画布把普通节点存成 "demo"（早期占位名）：统一映射成现在的 "workflow"，
+      // 否则 nodeTypes 里找不到对应组件，旧文件加载后节点会渲染成空白
+      const type = node.type === "demo" ? "workflow" : node.type || "workflow";
       return {
         id: String(node.id),
-        type: node.type || "demo",
+        type,
         position: {
           x: Math.round(node.position?.x || 0),
           y: Math.round(node.position?.y || 0),
@@ -1279,7 +1405,7 @@ export function useGraph() {
           ...data,
           media: (data.media || []).map(hydrateMediaItem),
           inputMedia: (data.inputMedia || []).map(hydrateMediaItem),
-          ...(node.type === "preprocess"
+          ...(type === "preprocess"
             ? {
                 pool: (data.pool || []).map(hydrateMediaItem),
                 shots: (data.shots || []).map((shot) => ({
@@ -1293,11 +1419,11 @@ export function useGraph() {
     });
 
     // 旧画布没有节点名称：按类型补默认名，已有产物的直接用文件名（允许重名）
-    const seqCounters = { demo: 0, text: 0, preprocess: 0 };
+    const seqCounters = { workflow: 0, text: 0, preprocess: 0 };
     for (const node of loadedNodes) {
       if (node.data.title) continue;
-      const kind = node.type === "text" ? "text" : node.type === "preprocess" ? "preprocess" : "demo";
-      if (kind === "demo" && node.data.media?.length) {
+      const kind = node.type === "text" ? "text" : node.type === "preprocess" ? "preprocess" : "workflow";
+      if (kind === "workflow" && node.data.media?.length) {
         node.data.title = node.data.media[0].name || "节点";
         node.data.autoTitle = false;
         continue;
@@ -1422,8 +1548,13 @@ export function useGraph() {
   function onDblClick(event) {
     // 双击节点时不要新建
     if (event.target.closest(".vue-flow__node")) return;
-    // 画布内的浮层（资产库面板、底部工具栏、右下角菜单）双击都不该新建节点
-    if (event.target.closest(".library-dock, .canvas-tabbar, .canvas-menu")) return;
+    // 画布内的浮层（资产库面板、底部工具栏、agent 入口、菜单）双击都不该新建节点
+    if (
+      event.target.closest(
+        ".library-dock, .canvas-tabbar, .agent-fab, .canvas-menu, .agent-panel"
+      )
+    )
+      return;
     addNode(flow.screenToFlowCoordinate({ x: event.clientX, y: event.clientY }));
   }
 
@@ -1605,7 +1736,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: { x: Math.round(position.x), y: Math.round(position.y) },
         data: {
           ...baseData(`${nodeSeq}`),
@@ -1709,7 +1840,7 @@ export function useGraph() {
         }
         return {
           from: source.id,
-          type: source.type || "demo",
+          type: source.type || "workflow",
           position: {
             x: Math.round(source.position?.x || 0),
             y: Math.round(source.position?.y || 0),
@@ -1854,7 +1985,7 @@ export function useGraph() {
       const data = JSON.parse(JSON.stringify(entry.data));
       created.push({
         id,
-        type: entry.type || "demo",
+        type: entry.type || "workflow",
         selected: true,
         position: {
           x: Math.round(entry.position.x + offsetX),
@@ -1972,7 +2103,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: {
           x: Math.round((minX + maxX) / 2 - NODE_WIDTH / 2),
           y: Math.round((minY + maxY) / 2 - NODE_HEIGHT / 2),
@@ -3056,7 +3187,7 @@ export function useGraph() {
       ...nodes.value,
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: { x, y },
         data: {
           ...baseData(`${nodeSeq}`),
@@ -3085,7 +3216,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: {
           x: Math.round(point.x - NODE_WIDTH / 2),
           y: Math.round(point.y - NODE_HEIGHT / 2),
@@ -3118,7 +3249,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: {
           x: Math.round(point.x - NODE_WIDTH / 2),
           y: Math.round(point.y - NODE_HEIGHT / 2),
@@ -3183,7 +3314,7 @@ export function useGraph() {
     flow.addNodes([
       {
         id,
-        type: "demo",
+        type: "workflow",
         position: shotNodePosition(source, index, prevNode),
         data: {
           ...baseData(`任务 ${index + 1}`),
@@ -3681,6 +3812,7 @@ export function useGraph() {
     importMedia,
     appendMedia,
     appendItems,
+    setNodeMedia,
     mediaDropTarget,
     mediaDrag,
     appendFilesToShot,
@@ -3690,11 +3822,20 @@ export function useGraph() {
     spawnPromptNode,
     spawnPromptNodeAt,
     setNodePrompt,
+    writeParams,
     renameNode,
+    findNode,
+    findNodeByTitle,
     runPreprocess,
     cancelPreprocess,
     createShot,
     canvasPoint,
+    addNode,
+    slotInView,
+    runShotNode,
+    ensureWorkflows,
+    addEdge,
+    inheritMedia,
     duplicateNode,
     duplicateNodeCopy,
     deleteNode,

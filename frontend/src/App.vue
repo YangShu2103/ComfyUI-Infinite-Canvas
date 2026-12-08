@@ -16,7 +16,7 @@
       <!-- connection-radius 设为 0：落点只认"鼠标在节点上"，
            否则光标离节点还有 70px 就会被端口吸过去 -->
       <VueFlow
-        id="demo"
+        id="canvas"
         v-model:nodes="nodes"
         v-model:edges="edges"
         :node-types="nodeTypes"
@@ -58,16 +58,18 @@
 
       <!-- 底部居中：视图与配置快捷栏 -->
       <TabBar
+        :agent-open="agentOpen"
         @focus="focusLastNode"
         @fit="fitCanvasView"
         @canvas="openDialog('canvas')"
         @assets="openDialog('assets')"
         @workflow="openDialog('workflow')"
         @locate="locateByTitle"
+        @agent="toggleAgentPanel"
       />
 
-      <!-- 右下角：主题切换 / 退出画布 -->
-      <CanvasMenu />
+      <!-- Agent 对话面板：由底部工具栏右侧的机器人按钮唤起 -->
+      <AgentPanel v-if="agentOpen" @close="closeAgentPanel" />
     </div>
 
     <!-- 右键画布空白处：在鼠标位置弹出的节点菜单 -->
@@ -107,18 +109,18 @@
 </template>
 
 <script setup>
-import { computed, markRaw, onBeforeUnmount, onMounted, provide, ref } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { VueFlow, getBezierPath } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
 import { gestureHeld } from "./keymap.js";
-import DemoNode from "./components/Node/index.vue";
+import WorkflowNode from "./components/Node/index.vue";
 import PreprocessNode from "./components/Node/PreprocessNode.vue";
 import TimelineNode from "./components/Node/TimelineNode.vue";
 import PromptNode from "./components/Node/PromptNode.vue";
 import CanvasEdge from "./components/Edge/index.vue";
 import CanvasContextMenu from "./components/CanvasContextMenu.vue";
 import TabBar from "./components/TabBar/index.vue";
-import CanvasMenu from "./components/CanvasMenu.vue";
+import AgentPanel from "./components/AgentPanel.vue";
 import LibraryDock from "./components/LibraryDock.vue";
 import ToastHost from "./components/ToastHost.vue";
 import { dialogs, openDialog, closeAllDialogs } from "./stores/dialogs.js";
@@ -156,7 +158,7 @@ function connectLinePath(line) {
 const isFarZoom = computed(() => (Number(viewport.value?.zoom) || 1) < 0.45);
 
 const nodeTypes = {
-  demo: markRaw(DemoNode),
+  workflow: markRaw(WorkflowNode),
   preprocess: markRaw(PreprocessNode),
   text: markRaw(PromptNode),
   timeline: markRaw(TimelineNode),
@@ -195,6 +197,12 @@ const {
   edgeFlow,
   toggleEdgeFlow,
   canvasPoint,
+  addNode,
+  slotInView,
+  runShotNode,
+  ensureWorkflows,
+  addEdge,
+  inheritMedia,
   duplicateNode,
   duplicateNodeCopy,
   deleteNode,
@@ -202,6 +210,8 @@ const {
   spawnItemsNodeAt,
   spawnPromptNodeAt,
   setNodePrompt,
+  writeParams,
+  setNodeMedia,
   itemsFromRefs,
   setPastePointer,
   clearPastePointer,
@@ -222,6 +232,8 @@ const {
   fitCanvas,
   locateByTitle,
   renameNode,
+  findNode,
+  findNodeByTitle,
   captureUndo,
   undo,
   cutEdges,
@@ -268,6 +280,77 @@ function fitCanvasView() {
   closeAllDialogs();
   fitCanvas();
 }
+
+// ---------------------------------------------------------------- Agent 对话面板
+// 入口在底部工具栏右侧；面板实现见 AgentPanel.vue
+const agentOpen = ref(false);
+
+function toggleAgentPanel() {
+  const opening = !agentOpen.value;
+  agentOpen.value = opening;
+  closeAllDialogs();
+  // 打开面板时立即上报一次快照，确保 agent 问到时数据是新鲜的
+  if (opening) reportCanvasSnapshot();
+}
+
+function closeAgentPanel() {
+  agentOpen.value = false;
+}
+
+// ---------------------------------------------------------------- 画布快照上报
+// 把节点/连线概要 POST 给后端，agent 提问时注入提示词，让它「看见」画布。
+// 变更防抖 2 秒 + 每 30 秒兜底一次，避免频繁请求。
+let snapshotTimer = 0;
+let snapshotDebounce = 0;
+
+async function reportCanvasSnapshot() {
+  // Vue Flow 用 flow.addNodes 建节点，nodes（v-model）要等下一个 tick 才同步；
+  // 助手刚建完节点紧接着查画布时，不等这一步就会看到「画布上没有节点」
+  await nextTick();
+  const payload = {
+    // 用时间戳而不是页面内计数器：计数器刷新后归零，会被后端的「拒绝旧版本」
+    // 判断当成过期数据整批丢掉，后端就一直停在刷新前那份（往往是空画布）快照
+    seq: Date.now(),
+    // 画布 id：后端按画布分别存快照，多标签页 / 多画布不会互相覆盖
+    canvas: canvasIdOf(),
+    nodes: nodes.value.map((n) => ({
+      id: n.id,
+      type: n.type,
+      data: {
+        title: n.data?.title || "",
+        workflow: n.data?.workflow || "",
+        params: n.data?.params || {},
+        // 产物 / 输入素材数量：助手靠它判断这个节点有没有图、能不能直接跑，
+        // 不再靠猜（以前它只看得到名字和工作流，很容易跑错节点）
+        mediaCount: (n.data?.media || []).length,
+        inputCount: (n.data?.inputMedia || []).length,
+      },
+    })),
+    edges: edges.value.map((e) => ({ source: e.source, target: e.target })),
+  };
+  return fetch("/infinite_canvas/api/agent/canvas", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+function scheduleSnapshot() {
+  clearTimeout(snapshotDebounce);
+  snapshotDebounce = setTimeout(reportCanvasSnapshot, 2000);
+}
+
+watch([nodes, edges], scheduleSnapshot, { deep: false });
+
+onMounted(() => {
+  reportCanvasSnapshot();
+  snapshotTimer = setInterval(reportCanvasSnapshot, 30000);
+});
+
+onBeforeUnmount(() => {
+  clearInterval(snapshotTimer);
+  clearTimeout(snapshotDebounce);
+});
 
 // ---------------------------------------------------------------- 划线切断连线
 // 按住 Ctrl / Option 在画布空白处拖拽，红线扫过的连线直接删除。
@@ -669,7 +752,7 @@ function onContextMenu(event) {
     return;
   }
   // 普通节点用节点菜单；预处理 / 文本节点保持原生右键
-  const nodeEl = target.closest(".demo-node");
+  const nodeEl = target.closest(".workflow-node");
   const wrapper = nodeEl?.closest(".vue-flow__node");
   if (!wrapper && target.closest(".vue-flow__node")) return;
   event.preventDefault();
@@ -802,12 +885,27 @@ provide("canvasGraph", {
   runPreprocess,
   cancelPreprocess,
   createShot,
+  canvasPoint,
+  addNode,
+  slotInView,
+  reportCanvasSnapshot,
+  runShotNode,
+  ensureWorkflows,
+  addEdge,
+  inheritMedia,
+  deleteNode,
+  setNodePrompt,
+  writeParams,
+  canvasIdOf,
+  setNodeMedia,
   submitExecution,
   trackPrompt,
   abortPrompt,
   captureUndo,
   undo,
   renameNode,
+  findNode,
+  findNodeByTitle,
   renameRequest,
 });
 
@@ -854,6 +952,11 @@ function hasPrompt(event) {
 }
 
 function onDragOver(event) {
+  // 落在 agent 对话面板上时走面板自己的附件通道，不触发画布拖放
+  if (event.target instanceof Element && event.target.closest(".agent-panel")) {
+    dragging.value = false;
+    return;
+  }
   if (hasPrompt(event)) {
     event.dataTransfer.dropEffect = "copy";
     return;
@@ -878,6 +981,8 @@ async function onDrop(event) {
 
   // 落在右上角面板上不算画布操作
   if (event.target instanceof Element && event.target.closest(".library-dock")) return;
+  // 落在 agent 对话面板上：由面板处理附件，画布不建节点
+  if (event.target instanceof Element && event.target.closest(".agent-panel")) return;
 
   // 从提示词面板拖出来的提示词：落在节点上替换它的提示词，落在空白处新建文本节点
   const promptRaw = event.dataTransfer?.getData(PROMPT_DRAG_TYPE);
@@ -1062,7 +1167,7 @@ async function propertyToInput(refs) {
 }
 
 /* 缩小到 45% 以下：关掉节点和素材卡片的阴影与层提升，减少合成开销 */
-.flow-wrap.is-far :deep(.demo-node),
+.flow-wrap.is-far :deep(.workflow-node),
 .flow-wrap.is-far :deep(.pp-node),
 .flow-wrap.is-far :deep(.media-stack-card) {
   box-shadow: none;

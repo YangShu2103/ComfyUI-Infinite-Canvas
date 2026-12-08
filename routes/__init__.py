@@ -1,0 +1,113 @@
+"""路由汇总：handler 按域拆到同目录，这里按原顺序挂到 app 上。"""
+
+import os
+
+from aiohttp import web
+
+from ..core.paths import API_PREFIX, _FRONTEND_DIST
+
+from .settings import (
+    get_settings, save_settings, get_fab_position, get_keymap, save_keymap,
+    save_fab_position,
+)
+from .agent import (
+    list_sessions, create_session, get_session, save_session, delete_session,
+    get_agent_config, save_agent_config, agent_chat, agent_tool_result,
+    save_canvas_snapshot, get_canvas_snapshot,
+)
+from .workflows import (
+    list_workflows, reorder_workflows, get_workflow, save_workflow, delete_workflow,
+    get_fields, save_fields,
+)
+from .library import (
+    list_assets, asset_thumb, asset_meta, delete_assets, property_tree,
+    property_assets, property_thumb, property_file, property_add, property_upload,
+    property_folder, property_rename, property_remove, property_use, list_prompts,
+    add_prompt, rename_prompt, reorder_prompts, delete_prompt,
+)
+from .media import (
+    upload_media, delete_media, package_media,
+)
+from .canvases import (
+    list_canvases, create_canvas, get_canvas, save_canvas, delete_canvases,
+)
+from .comfy import (
+    list_loras, list_node_inputs, execute_workflow, prompt_result, abort_prompt,
+    queue_history, free_memory,
+)
+from .timeline import (
+    timeline_export_start, timeline_export_status, timeline_export_cancel,
+)
+
+
+def register(app):
+    if os.path.isdir(_FRONTEND_DIST):
+        app.add_routes([web.static("/infinite_canvas/app", _FRONTEND_DIST)])
+
+    app.add_routes(
+        [
+            web.get(f"{API_PREFIX}/settings", get_settings),
+            web.post(f"{API_PREFIX}/settings", save_settings),
+            web.get(f"{API_PREFIX}/fab-position", get_fab_position),
+            web.post(f"{API_PREFIX}/fab-position", save_fab_position),
+            web.get(f"{API_PREFIX}/keymap", get_keymap),
+            web.post(f"{API_PREFIX}/keymap", save_keymap),
+            web.get(f"{API_PREFIX}/agent/config", get_agent_config),
+            web.post(f"{API_PREFIX}/agent/config", save_agent_config),
+            web.post(f"{API_PREFIX}/agent/chat", agent_chat),
+            web.post(f"{API_PREFIX}/agent/tool-result", agent_tool_result),
+            web.get(f"{API_PREFIX}/agent/sessions", list_sessions),
+            web.post(f"{API_PREFIX}/agent/sessions", create_session),
+            web.get(f"{API_PREFIX}/agent/sessions/{{session_id}}", get_session),
+            web.put(f"{API_PREFIX}/agent/sessions/{{session_id}}", save_session),
+            web.delete(f"{API_PREFIX}/agent/sessions/{{session_id}}", delete_session),
+            web.post(f"{API_PREFIX}/agent/canvas", save_canvas_snapshot),
+            web.get(f"{API_PREFIX}/agent/canvas", get_canvas_snapshot),
+            web.get(f"{API_PREFIX}/workflows", list_workflows),
+            web.post(f"{API_PREFIX}/workflows", save_workflow),
+            web.put(f"{API_PREFIX}/workflows/order", reorder_workflows),
+            web.get(f"{API_PREFIX}/library/assets", list_assets),
+            web.get(f"{API_PREFIX}/library/thumb", asset_thumb),
+            web.get(f"{API_PREFIX}/library/meta", asset_meta),
+            web.post(f"{API_PREFIX}/library/delete", delete_assets),
+            web.get(f"{API_PREFIX}/library/property/tree", property_tree),
+            web.get(f"{API_PREFIX}/library/property/assets", property_assets),
+            web.get(f"{API_PREFIX}/library/property/thumb", property_thumb),
+            web.get(f"{API_PREFIX}/library/property/file", property_file),
+            web.post(f"{API_PREFIX}/library/property/add", property_add),
+            web.post(f"{API_PREFIX}/library/property/upload", property_upload),
+            web.post(f"{API_PREFIX}/library/property/folder", property_folder),
+            web.post(f"{API_PREFIX}/library/property/rename", property_rename),
+            web.post(f"{API_PREFIX}/library/property/remove", property_remove),
+            web.post(f"{API_PREFIX}/library/property/use", property_use),
+            web.get(f"{API_PREFIX}/library/prompts", list_prompts),
+            web.post(f"{API_PREFIX}/library/prompts", add_prompt),
+            web.post(f"{API_PREFIX}/library/prompts/order", reorder_prompts),
+            web.patch(f"{API_PREFIX}/library/prompts/{{entry_id}}", rename_prompt),
+            web.delete(f"{API_PREFIX}/library/prompts/{{entry_id}}", delete_prompt),
+            web.get(f"{API_PREFIX}/workflows/{{name}}", get_workflow),
+            web.delete(f"{API_PREFIX}/workflows/{{name}}", delete_workflow),
+            web.get(f"{API_PREFIX}/workflows/{{name}}/fields", get_fields),
+            web.put(f"{API_PREFIX}/workflows/{{name}}/fields", save_fields),
+            web.post(f"{API_PREFIX}/media", upload_media),
+            web.delete(f"{API_PREFIX}/media/{{filename}}", delete_media),
+            web.get(f"{API_PREFIX}/loras", list_loras),
+            web.get(f"{API_PREFIX}/node-inputs", list_node_inputs),
+            web.post(f"{API_PREFIX}/package", package_media),
+            web.get(f"{API_PREFIX}/canvases", list_canvases),
+            web.post(f"{API_PREFIX}/canvases", create_canvas),
+            web.post(f"{API_PREFIX}/canvases/delete", delete_canvases),
+            web.get(f"{API_PREFIX}/canvases/{{canvas_id}}", get_canvas),
+            web.put(f"{API_PREFIX}/canvases/{{canvas_id}}", save_canvas),
+            web.post(f"{API_PREFIX}/execute", execute_workflow),
+            web.get(f"{API_PREFIX}/prompts/{{prompt_id}}", prompt_result),
+            web.post(f"{API_PREFIX}/queue/abort", abort_prompt),
+            web.get(f"{API_PREFIX}/queue/history", queue_history),
+            web.post(f"{API_PREFIX}/free", free_memory),
+            web.post(f"{API_PREFIX}/timeline/export", timeline_export_start),
+            web.get(f"{API_PREFIX}/timeline/export/{{job_id}}", timeline_export_status),
+            web.post(
+                f"{API_PREFIX}/timeline/export/{{job_id}}/cancel", timeline_export_cancel
+            ),
+        ]
+    )

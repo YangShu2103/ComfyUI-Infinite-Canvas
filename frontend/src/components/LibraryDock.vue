@@ -69,6 +69,101 @@
         </svg>
         日志
       </button>
+
+      <!-- 菜单胶囊：排在日志右边，弹层向下展开，复用原右下角菜单的内容 -->
+      <div class="canvas-menu" @click.stop>
+        <Transition name="cm-fade">
+          <div v-if="menuOpen" class="cm-pop">
+            <button class="cm-item" type="button" @click="switchTheme">
+              <svg v-if="isLight" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M20.5 15.2A8.5 8.5 0 0 1 8.8 3.5a8.5 8.5 0 1 0 11.7 11.7z"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path
+                  d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>{{ isLight ? "暗色模式" : "亮色模式" }}</span>
+            </button>
+            <button
+              class="cm-item"
+              type="button"
+              title="卸载已加载的模型并清空显存 / 内存缓存"
+              :disabled="freeState === 'busy'"
+              @click="freeMemory"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path
+                  d="M4 10h3M4 14h3M17 10h3M17 14h3M10 4v3M14 4v3M10 17v3M14 17v3"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>{{ freeLabel }}</span>
+            </button>
+            <button class="cm-item" type="button" @click.stop="toggleFlow">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M3 14c2.5 0 2.5-4 5-4s2.5 4 5 4 2.5-4 5-4 2.5 4 3 4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>连线流光</span>
+              <span class="cm-state">{{ flowOn ? "开" : "关" }}</span>
+            </button>
+            <button class="cm-item is-danger" type="button" @click="exitCanvas">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 12H3M6.5 8.5L3 12l3.5 3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>退出画布</span>
+            </button>
+          </div>
+        </Transition>
+        <button
+          class="cm-fab"
+          :class="{ 'is-open': menuOpen }"
+          type="button"
+          title="菜单"
+          aria-label="菜单"
+          @click.stop="toggleMenu"
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path
+              d="M4 7h16M4 12h16M4 17h16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+          菜单
+        </button>
+      </div>
     </div>
 
     <!-- 右侧滑出面板 -->
@@ -670,13 +765,72 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, useLibrary } from "../composables/useLibrary.js";
 import { openDialog } from "../stores/dialogs.js";
 import { toast } from "../composables/useToast.js";
+import { useTheme } from "../composables/useTheme.js";
 import ShortcutSheet from "./ShortcutSheet.vue";
 
-const { panel, targetCount, toggle, close, insertPrompt, captureActive, promptsVersion } =
+const { isLight, toggleTheme } = useTheme();
+const graph = inject("canvasGraph");
+
+// 菜单胶囊里的开关与动作：和原 CanvasMenu 保持一致
+const flowOn = computed(() => graph?.edgeFlow?.value !== false);
+function toggleFlow() {
+  graph?.toggleEdgeFlow?.();
+}
+
+// 被嵌进 ComfyUI 弹窗时通知外层关闭；直接打开页面（本地调试）时退回上一页或 ComfyUI 首页
+const embedded = ref(false);
+
+const freeState = ref("idle");
+let freeTimer = null;
+const freeLabel = computed(
+  () =>
+    ({
+      idle: "释放显存",
+      busy: "正在释放…",
+      done: "显存已释放",
+      error: "释放失败",
+    })[freeState.value]
+);
+
+async function freeMemory() {
+  if (freeState.value === "busy") return;
+  freeState.value = "busy";
+  clearTimeout(freeTimer);
+  try {
+    const response = await fetch("/infinite_canvas/api/free", { method: "POST" });
+    if (!response.ok) throw new Error(String(response.status));
+    freeState.value = "done";
+  } catch {
+    freeState.value = "error";
+  }
+  freeTimer = setTimeout(() => {
+    freeState.value = "idle";
+  }, 2000);
+}
+
+function switchTheme() {
+  toggleTheme();
+}
+
+function exitCanvas() {
+  closeMenu();
+  if (embedded.value) {
+    window.parent.postMessage({ type: "infinite-canvas:close" }, window.location.origin);
+    return;
+  }
+  if (document.referrer) {
+    window.history.back();
+    return;
+  }
+  // 没有来源页（比如直接输入地址打开）就回 ComfyUI 首页
+  window.location.href = "/";
+}
+
+const { panel, menuOpen, targetCount, toggle, close, toggleMenu, closeMenu, insertPrompt, captureActive, promptsVersion } =
   useLibrary();
 
 // 销钉：开启后点击画布不收起面板，状态记在浏览器本地
@@ -687,6 +841,10 @@ watch(pinned, (value) => {
 });
 
 function onDocPointerDown(event) {
+  // 点菜单胶囊外部时收起菜单面板
+  if (menuOpen.value && event.target instanceof Element && !event.target.closest(".canvas-menu")) {
+    closeMenu();
+  }
   if (!panel.value || pinned.value) return;
   // 右键菜单是 Teleport 到 body 的，点它不算点到面板外面
   if (event.target instanceof Element && event.target.closest(".library-dock, .file-menu-mask")) {
@@ -706,6 +864,7 @@ function onAssetsChanged(event) {
 }
 
 onMounted(() => {
+  embedded.value = window.self !== window.top;
   document.addEventListener("pointerdown", onDocPointerDown, true);
   window.addEventListener("infinite-canvas:assets-changed", onAssetsChanged);
   window.addEventListener("infinite-canvas:canvas-switched", onCanvasSwitched);
@@ -745,6 +904,7 @@ async function onPromptClick(item) {
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocPointerDown, true);
   window.removeEventListener("infinite-canvas:assets-changed", onAssetsChanged);
+  clearTimeout(freeTimer);
   stopHistoryTimer();
   closeHistorySocket();
 });
@@ -2302,6 +2462,117 @@ function placePreview(width, height, ready) {
   border-color: var(--c-accent);
   background: var(--c-accent-weak);
   color: var(--c-accent-ink);
+}
+
+/* 菜单胶囊：排在日志右边，弹层向下展开 */
+.canvas-menu {
+  position: relative;
+  pointer-events: auto;
+}
+
+.cm-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.cm-fab:hover {
+  color: var(--c-text);
+  border-color: var(--c-border-strong);
+}
+
+.cm-fab.is-open {
+  border-color: var(--c-accent);
+  background: var(--c-accent-weak);
+  color: var(--c-accent-ink);
+}
+
+.cm-fab svg,
+.cm-item svg {
+  pointer-events: none;
+}
+
+.cm-pop {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+  padding: 5px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 10px;
+  background: var(--c-surface);
+  box-shadow: 0 20px 48px var(--c-shadow);
+}
+
+.cm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.cm-item:hover {
+  background: var(--c-hover);
+  color: var(--c-strong-text);
+}
+
+.cm-item:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.cm-item:disabled:hover {
+  background: transparent;
+  color: var(--c-text);
+}
+
+.cm-item.is-danger {
+  color: var(--c-danger);
+}
+
+.cm-item.is-danger:hover {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+}
+
+/* 开关状态文字靠右 */
+.cm-state {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+.cm-fade-enter-active,
+.cm-fade-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.cm-fade-enter-from,
+.cm-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .library-panel {

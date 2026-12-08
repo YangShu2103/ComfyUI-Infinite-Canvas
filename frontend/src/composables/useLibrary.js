@@ -3,6 +3,8 @@ import { ref } from "vue";
 // 右上角「提示词 / 资产库 / 日志」面板与节点提示词框之间共享的状态
 // 模块级单例：App 挂面板，Node 只需要登记自己能接收提示词
 const panel = ref(null); // "shortcut" | "prompt" | "asset" | "log" | null
+// 右上角菜单胶囊的开关：和 panel 分开，菜单打开时不占用右侧滑出面板
+const menuOpen = ref(false);
 // 面板打开（选中）的节点各自的写入通道：nodeId -> { insert(text, useCaret), isActive() }
 const targets = new Map();
 // 最近一次聚焦过的写入目标：面板里的点击会让输入框失焦，
@@ -66,6 +68,16 @@ export function useLibrary() {
 
   function toggle(name) {
     panel.value = panel.value === name ? null : name;
+  }
+
+  // 菜单胶囊：打开菜单时顺带收起右侧面板，避免两块浮层叠在一起
+  function toggleMenu() {
+    menuOpen.value = !menuOpen.value;
+    if (menuOpen.value) panel.value = null;
+  }
+
+  function closeMenu() {
+    menuOpen.value = false;
   }
 
   // 节点面板展开时登记，收起/卸载时注销
@@ -145,11 +157,14 @@ export function useLibrary() {
 
   return {
     panel,
+    menuOpen,
     targetCount,
     promptsVersion,
     open,
     close,
     toggle,
+    toggleMenu,
+    closeMenu,
     registerTarget,
     unregisterTarget,
     captureActive,

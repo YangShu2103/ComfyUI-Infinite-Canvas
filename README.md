@@ -4,7 +4,7 @@
 
 把 ComfyUI 变成一块「无限画布」：每个节点绑定一条工作流，在画布上直接跑图、出视频，产出的素材还能拖到下一个节点继续用。
 
-前端是 Vue 3 + Vue Flow，后端是一个轻量 aiohttp 扩展，只负责托管页面、读写配置、代理执行与缩略图生成。
+前端是 Vue 3 + Vue Flow，后端是一个轻量 aiohttp 扩展，只负责托管页面、读写配置、代理执行与缩略图生成。底部工具栏右侧还有一个 AI 助手，可以直接对话出图、管理画布。
 
 ![ComfyUI 页面右侧的 Infinite-Canvas 悬浮入口](docs/images/entry.png)
 
@@ -80,6 +80,30 @@
 
 - 节点提示词框里输入 `@` 打开资产库、`/` 打开提示词库，点击条目直接插入
 
+**AI 助手**
+
+- 底部工具栏左侧的机器人按钮唤起，左侧滑出对话面板（和右边的快捷键 / 提示词 / 资产库面板分居两侧，不会互相遮挡）；接 OpenAI 兼容协议的服务（默认通义 DashScope / `qwen-plus`），回复流式逐字显示，生成中可随时停止
+
+- 说「画一只橘猫」直接跑工作流出图，产物（图片 / 视频 / 文本）铺在对话里，右上角「加到画布」把这次结果摆成新节点，素材复用 ComfyUI 里那份文件、不重新上传
+
+- 说「把刚才那张发给我」会把素材库里已有的文件直接贴进对话，不用重跑工作流
+
+- 说「用我之前收藏的那个风格」会去提示词库里找（`prompts.json`），列表只给名字 + 类型 + 前 200 字预览，要原文跑图再按名字取，不会凭空编一条提示词
+
+- 说「建个节点叫 X / 连起来 / 改提示词 / 跑一下」时走工具调用：读类工具（看画布、看工作流字段、看素材库）后端直接执行，写类工具会先弹确认卡，点「执行」才动你的画布，每次操作单独一步撤销
+
+- API Key 落盘前加密（`enc:v1:…`，主密钥在 `secret.key`），`canvas_settings.json` 里没有明文；前端拿到的是密文，二次保存时原样回传、不会覆盖真实 key，输入框右侧可点眼睛查看
+
+**快捷键**
+
+- 画布、节点、鼠标手势、时间线、预览与对比、提示词输入框的全部快捷键集中在右上角「快捷键」页签，可切 Windows / Mac 两套键位显示
+
+- 点键帽即录制，按新键生效，`Esc` 取消、`Backspace` 恢复这一条；改过的条目高亮并带单独复位，顶部还有一键「恢复默认」
+
+- 四条「修饰键 + 拖拽」手势（框选 / 切线 / 拖出素材 / 拖出副本）只改修饰键；框选和删除节点的键位同步给 Vue Flow，改完立刻生效
+
+- 键位跟着账号走：除了浏览器本地缓存，还写进 `canvas_settings.json`，换浏览器打开还是自己那套；右下角可导出 / 导入 JSON
+
 **底部工具栏**
 
 | 图标    | 作用                       |
@@ -89,13 +113,17 @@
 | 画布管理  | 多画布的增删改与切换               |
 | 资产管理  | 管理 `input` / `output` 文件：预览、查看工作流、批量删除/下载 |
 | 工作流配置 | 上传 / 排序 / 配置工作流字段        |
+| 机器人   | 唤起 AI 助手对话面板（挂在工具栏左侧，打开时图标点亮） |
 
-**右下角菜单**
+**右上角菜单胶囊**
+
+主题切换 / 释放显存 / 连线流光 / 退出画布，和「快捷键 / 提示词 / 资产库 / 日志」排成一行，点「菜单」向下展开。
 
 | 菜单项        | 作用                                                       |
 | ---------- | -------------------------------------------------------- |
 | 亮色 / 暗色模式 | 切换画布主题                                                   |
 | 释放显存       | 后端转发 ComfyUI 的 `POST /free`，卸载已加载模型并清空显存 / 内存缓存，下次运行自动重新加载 |
+| 连线流光       | 开关连线上的流动动画                                               |
 | 退出画布       | 关闭画布弹窗；独立打开时返回上一页或 ComfyUI 首页                            |
 
 ## 安装
@@ -128,6 +156,14 @@ git clone https://github.com/YangShu2103/ComfyUI-Infinite-Canvas.git ComfyUI-Inf
 
 4. 把节点上的素材拖到下一个节点，即可衔接下一条工作流。
 
+### AI 助手（可选）
+
+1. 点底部工具栏左侧的机器人按钮打开面板，点右上角齿轮填 **API Key**（`Base URL` / `模型` 已预填通义 DashScope + `qwen-plus`，换别家 OpenAI 兼容服务改这两项即可）。
+
+2. 保存后直接说「画一只橘猫，赛博朋克风格」，助手会挑一条工作流跑，产物显示在对话里。
+
+3. 想把它摆到画布上继续加工，点产物区右上角的「加到画布」。
+
 ## 推荐搭配：[ComfyUI\_image\_picker](https://github.com/YangShu2103/ComfyUI_image_picker)
 
 工作流里需要一次性接收 **多张图（图像列表）** 时，推荐配合 [ComfyUI\_image\_picker](https://github.com/YangShu2103/ComfyUI_image_picker) 节点使用：
@@ -149,10 +185,12 @@ git clone https://github.com/YangShu2103/ComfyUI_image_picker.git ComfyUI_image_
 
 ```
 <user_directory>/ComfyUI-Infinite-Canvas/
-├── canvas_settings.json   # 画布设置、工作流排序
+├── canvas_settings.json   # 画布设置、工作流排序、快捷键、AI 助手配置（含 API Key）
 ├── prompts.json           # 提示词库
 ├── workflows/             # API 格式工作流 + <名称>.fields.json
 ├── canvases/              # 画布
+├── agent_sessions/        # AI 助手的历史对话，一个会话一个 JSON
+├── secret.key             # API Key 加密用的主密钥（0600，别删：删了旧 key 解不开，重新填一次即可）
 └── thumbs/                # 缩略图缓存（可随时整目录删除，会自动重建）
 ```
 
@@ -177,12 +215,26 @@ npm run build   # 构建到 frontend/dist，ComfyUI 直接加载
 
 ```
 ComfyUI-Infinite-Canvas/
-├── __init__.py            # 后端：路由、工作流/画布读写、缩略图
+├── __init__.py            # 扩展入口：注册路由、启动时打印目录
+├── core/                  # 后端实现（按域分模块）
+│   ├── paths.py           #   目录常量
+│   ├── settings.py        #   设置读写
+│   ├── library.py         #   资产库与提示词库
+│   ├── property.py        #   收藏夹
+│   ├── workflows.py       #   工作流与字段
+│   ├── canvases.py        #   画布
+│   ├── media.py           #   素材落盘
+│   ├── comfy.py           #   队列与执行
+│   ├── timeline.py        #   时间线导出
+│   ├── agent.py           #   AI 助手会话存储
+│   └── agent_tools.py     #   AI 助手的画布工具定义与执行
+├── routes/                # 接口层，handler 按域分文件
+├── scripts/               # 开发用校验脚本（不随插件发布）
 ├── web/infinite_canvas.js # 前端扩展：页面右下侧悬浮入口 + iframe 弹窗
 ├── docs/images/           # README 里的截图
 ├── frontend/              # Vue 3 + Vue Flow 源码
-│   ├── src/components/    # 节点、边、工具栏、资产库、弹窗
-│   ├── src/composables/   # 图操作、画布、资产库（useGraph/useCanvas/useLibrary）
+│   ├── src/components/    # 节点、边、工具栏、资产库、弹窗、AI 助手面板
+│   ├── src/composables/   # 图操作、画布、资产库、AI 助手（useGraph/useCanvas/useLibrary/useAgent）
 │   └── dist/              # 构建产物（ComfyUI 托管 /infinite_canvas/app）
 ├── README.md
 └── LICENSE
@@ -194,6 +246,13 @@ ComfyUI-Infinite-Canvas/
 | --------------- | ---------------------------------------------- | -------------- |
 | GET             | `/infinite_canvas/api/settings`                | 读取画布设置         |
 | POST            | `/infinite_canvas/api/settings`                | 保存画布设置         |
+| GET/POST        | `/infinite_canvas/api/keymap`                  | 快捷键键位读写        |
+| GET/POST        | `/infinite_canvas/api/agent/config`            | AI 服务配置读写（Key 不回传明文） |
+| POST            | `/infinite_canvas/api/agent/chat`              | 对话（SSE 流式，可调用画布工具） |
+| POST            | `/infinite_canvas/api/agent/tool-result`       | 前端回传写类工具的执行结果 |
+| GET/POST        | `/infinite_canvas/api/agent/sessions`          | 会话列表 / 新建      |
+| GET/PUT/DELETE  | `/infinite_canvas/api/agent/sessions/{id}`     | 读取 / 保存 / 删除会话 |
+| GET/POST        | `/infinite_canvas/api/agent/canvas`            | 画布快照上报 / 读取（注入助手提示词） |
 | GET/POST        | `/infinite_canvas/api/workflows`               | 工作流列表 / 上传     |
 | PUT             | `/infinite_canvas/api/workflows/order`         | 拖动排序           |
 | GET/PUT         | `/infinite_canvas/api/workflows/{name}/fields` | 字段配置读写         |
