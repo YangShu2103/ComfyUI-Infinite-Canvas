@@ -2,7 +2,7 @@
   <section class="agent-panel" @click.stop @keydown.stop>
     <header class="ap-head">
       <div class="ap-title">
-        <!-- 一条对话就是一个角色：左上角是当前对话名，点一下弹出对话列表 -->
+        <!-- 左上角是当前对话名，点一下弹出对话列表 -->
         <div class="ap-conv-wrap">
           <button
             class="ap-role"
@@ -180,7 +180,14 @@
       </div>
     </header>
 
-    <FloatingWindow v-if="newOpen" title="新建对话" width="380px" height="auto" @close="newOpen = false">
+    <FloatingWindow
+      v-if="newOpen"
+      title="新建对话"
+      width="380px"
+      height="auto"
+      tone="chat"
+      @close="newOpen = false"
+    >
       <div class="an">
         <div class="an-row">
           <span class="an-label">名字</span>
@@ -201,6 +208,157 @@
       </div>
     </FloatingWindow>
 
+    <!-- 安装技能：上传后先把包解析出来给用户看，确认名字 / 模式才落盘 -->
+    <FloatingWindow
+      v-if="installOpen"
+      title="安装技能"
+      width="400px"
+      height="auto"
+      tone="chat"
+      @close="closeInstall"
+    >
+      <div class="an">
+        <template v-if="!installDone">
+          <div class="an-row">
+            <span class="an-label">名字</span>
+            <input
+              v-model="installName"
+              class="an-input"
+              type="text"
+              maxlength="40"
+              spellcheck="false"
+              placeholder="技能显示名"
+            />
+          </div>
+          <div class="an-row">
+            <span class="an-label">ID</span>
+            <input
+              v-model="installId"
+              class="an-input"
+              type="text"
+              maxlength="40"
+              spellcheck="false"
+              placeholder="目录名，同名会提示覆盖"
+            />
+          </div>
+          <div class="an-row">
+            <span class="an-label">说明</span>
+            <p class="an-desc">{{ installStage && installStage.skill ? installStage.skill.description || "（技能包里没写说明）" : "" }}</p>
+          </div>
+          <div class="an-row">
+            <span class="an-label">模式</span>
+            <div class="an-modes">
+              <button
+                v-for="m in SKILL_MODES"
+                :key="m.id"
+                class="an-mode"
+                :class="{ 'is-on': installMode === m.id }"
+                type="button"
+                @click="installMode = m.id"
+              >
+                <b>{{ m.label }}</b>
+                <span>{{ m.hint }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="installStage && installStage.files && installStage.files.length" class="an-row">
+            <span class="an-label">文件</span>
+            <p class="an-desc">{{ installStage.files.join("、") }}</p>
+          </div>
+          <div v-if="installError" class="an-error">{{ installError }}</div>
+          <div class="an-actions">
+            <template v-if="installConflict">
+              <button class="an-btn" type="button" @click="closeInstall">取消</button>
+              <button class="an-btn" type="button" @click="commitInstall({ rename: true })">改名并存</button>
+              <button class="an-btn is-danger" type="button" @click="commitInstall({ force: true })">覆盖</button>
+            </template>
+            <template v-else>
+              <button class="an-btn" type="button" @click="closeInstall">取消</button>
+              <button class="an-btn is-primary" type="button" :disabled="installBusy" @click="commitInstall({})">
+                {{ installBusy ? "安装中…" : "安装" }}
+              </button>
+            </template>
+          </div>
+        </template>
+        <template v-else>
+          <p class="an-desc">已安装「{{ installDone.name }}」。</p>
+          <div class="an-actions">
+            <button class="an-btn" type="button" @click="closeInstall">稍后</button>
+            <button class="an-btn is-primary" type="button" @click="useInstalledSkill">立即切换</button>
+          </div>
+        </template>
+      </div>
+    </FloatingWindow>
+
+    <!-- 技能详情：技能行右侧铅笔打开（正文 / 文件 / 改名改模式 / 删除） -->
+    <FloatingWindow
+      v-if="detailOpen"
+      title="技能详情"
+      width="400px"
+      height="auto"
+      tone="chat"
+      @close="closeSkillDetail"
+    >
+      <div class="an">
+        <template v-if="skillDetail">
+          <div class="mg-head">
+            <span class="mg-name">{{ skillDetail.name }}</span>
+            <span class="mg-meta">{{ modeLabel(skillDetail.mode) }}</span>
+          </div>
+          <pre class="mg-body">{{ skillDetail.body || "（SKILL.md 没有正文）" }}</pre>
+          <div v-if="skillDetail.files && skillDetail.files.length" class="mg-files">
+            <span v-for="f in skillDetail.files" :key="f.path" class="mg-file">
+              {{ f.path }}<em>{{ fmtBytes(f.size) }}</em>
+            </span>
+          </div>
+          <div class="an-row">
+            <span class="an-label">名字</span>
+            <input v-model="detailName" class="an-input" type="text" maxlength="60" spellcheck="false" />
+          </div>
+          <div class="an-row">
+            <span class="an-label">模式</span>
+            <div class="an-modes">
+              <button
+                v-for="m in SKILL_MODES"
+                :key="m.id"
+                class="an-mode"
+                :class="{ 'is-on': detailMode === m.id }"
+                type="button"
+                @click="detailMode = m.id"
+              >
+                <b>{{ m.label }}</b>
+                <span>{{ m.hint }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="detailError" class="an-error">{{ detailError }}</div>
+          <div v-if="detailPendingDel" class="mg-del">
+            <span>删除「{{ skillDetail.name }}」？正文和 references 会一起删掉。</span>
+            <div class="an-actions">
+              <button class="an-btn" type="button" @click="detailPendingDel = ''">取消</button>
+              <button class="an-btn is-danger" type="button" :disabled="detailBusy" @click="deleteSkillFromDetail">
+                删除
+              </button>
+            </div>
+          </div>
+          <div v-else class="an-actions">
+            <button class="an-btn is-danger" type="button" @click="detailPendingDel = skillDetail.id">删除</button>
+            <button class="an-btn is-primary" type="button" :disabled="detailBusy" @click="saveSkillDetail">
+              {{ detailBusy ? "保存中…" : "保存" }}
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <!-- 详情没读出来（后端旧版本 / 技能刚被删）：给一句原因和一个关闭，
+               不要留一个空弹窗 -->
+          <p class="an-desc">{{ detailError || "读取中…" }}</p>
+          <div class="an-actions">
+            <button class="an-btn" type="button" @click="closeSkillDetail">关闭</button>
+          </div>
+        </template>
+      </div>
+    </FloatingWindow>
+
     <div class="ap-main">
       <div ref="bodyEl" class="ap-body" @scroll.passive="onBodyScroll">
         <div v-if="!messages.length" class="ap-empty">
@@ -216,7 +374,11 @@
           :class="`is-${msg.role}`"
           :data-msg-i="i"
         >
-        <div v-if="hasBubble(msg)" class="ap-bubble" :class="{ 'is-error': msg.error }">
+        <!-- 切换技能：只在消息流里插一条分隔线，不是真消息（不落盘、不发给模型） -->
+        <div v-if="msg.role === 'divider'" class="ap-divider">
+          <span>{{ msg.text }}</span>
+        </div>
+        <div v-if="msg.role !== 'divider' && hasBubble(msg)" class="ap-bubble" :class="{ 'is-error': msg.error }">
           <!-- 附件缩略图：图片可点开新标签页看原图 -->
           <div v-if="msg.images && msg.images.length" class="ap-attachments">
             <a
@@ -430,8 +592,11 @@
           </div>
           <pre v-for="(text, ti) in res.texts" :key="`t${ti}`" class="ap-gen-text">{{ text }}</pre>
         </div>
-        <!-- 这条回复是哪个模型答的：切换模型后历史里仍标着当时那个 -->
-        <div v-if="msg.role === 'assistant' && msg.model" class="ap-msg-model">{{ msg.model }}</div>
+        <!-- 这条回复是哪个技能、哪个模型答的：切换后历史里仍标着当时那个 -->
+        <div
+          v-if="msg.role === 'assistant' && (msg.model || msg.skill)"
+          class="ap-msg-model"
+        >{{ [skillNameOf(msg.skill), msg.model].filter(Boolean).join(" · ") }}</div>
       </div>
       </div>
 
@@ -548,14 +713,99 @@
           </template>
         </div>
       </div>
+      <!-- 当前技能：切换技能是对话内的设置变更，不新开会话、不清历史，
+           所以常驻在输入框上方，随时看得见、点 × 就能退回画布助手 -->
+      <div class="ap-skill-bar">
+        <span class="ap-skill-chip" :title="currentSkillItem ? currentSkillItem.description : ''">
+          <svg class="ap-skill-ico" viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+            <path
+              d="M12 3l2.4 5.2 5.6.7-4.1 3.9 1 5.6-4.9-2.7-4.9 2.7 1-5.6L4 8.9l5.6-.7z"
+              fill="currentColor"
+            />
+          </svg>
+          <span class="ap-skill-name">{{ currentSkillItem ? currentSkillItem.name : "画布助手" }}</span>
+          <span v-if="currentSkillItem && !currentSkillItem.builtin" class="ap-skill-mode">
+            {{ modeLabel(currentSkillItem.mode) }}
+          </span>
+          <button
+            v-if="currentSkill !== 'canvas'"
+            class="ap-skill-x"
+            type="button"
+            title="切回画布助手"
+            aria-label="切回画布助手"
+            @click="switchSkill('canvas')"
+          >
+            <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </span>
+        <button class="ap-skill-pick" type="button" @click="toggleSkillMenu">
+          切换技能
+        </button>
+      </div>
       <div class="ap-field">
+        <!-- 输入框里敲 / 弹出来的技能面板：↑↓ 选、回车确认 -->
+        <Transition name="ap-pop">
+          <div v-if="skillMenuOpen" class="ap-skill-menu" @click.stop>
+            <div class="ap-skill-menu-head">
+              <span>选择技能 · 已安装 {{ installedCount }} 个</span>
+              <em>↑↓ 选择 · 回车确认</em>
+            </div>
+            <!-- 列表自己滚，头部不跟着走 -->
+            <div class="ap-skill-list">
+              <div
+                v-for="(s, i) in skills"
+                :key="s.id"
+                class="ap-skill-item"
+                :class="{ 'is-active': i === skillIndex, 'is-current': s.id === currentSkill }"
+                role="button"
+                tabindex="0"
+                @click="switchSkill(s.id)"
+                @keydown.enter.prevent="switchSkill(s.id)"
+                @mouseenter="skillIndex = i"
+              >
+                <span class="ap-skill-item-top">
+                  <b>{{ s.name }}</b>
+                  <!-- 模式标签：叠加 / 替换 / 纯聊天，一眼能看出这个技能怎么接管对话。
+                       内置两个自带「内置」，模式是固定的，不再重复标注 -->
+                  <i v-if="!s.builtin" class="ap-skill-mode">{{ modeLabel(s.mode) }}</i>
+                  <i v-if="s.builtin">内置</i>
+                  <i v-if="s.id === currentSkill" class="is-on">使用中</i>
+                  <!-- 内置技能没有文件可改，不显示铅笔 -->
+                  <button
+                    v-if="!s.builtin"
+                    class="ap-skill-edit"
+                    type="button"
+                    title="查看 / 编辑这个技能"
+                    aria-label="编辑技能"
+                    @click.stop="openSkillDetail(s.id)"
+                  >
+                    <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+                      <path
+                        d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3zM15 6l3 3"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </span>
+                <span class="ap-skill-item-desc">{{ s.description || "（没有说明）" }}</span>
+              </div>
+              <div v-if="!skills.length" class="ap-skill-menu-empty">还没有技能，点左下角「+」安装</div>
+            </div>
+          </div>
+        </Transition>
         <textarea
           v-model="draft"
           class="ap-textarea"
           rows="3"
           name="ic-agent-draft"
           autocomplete="off"
-          placeholder="输入消息，可拖入图片 / 视频 / 音频…"
+          placeholder="输入消息，敲 / 切换技能，可拖入图片 / 视频 / 音频…"
           @keydown="onKeydown"
           @paste="onPaste"
         />
@@ -592,6 +842,19 @@
                   <span>添加文件</span>
                   <em>图片 / 视频 / 音频</em>
                 </button>
+                <button class="ap-plus-item" type="button" @click="pickSkillPack">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                    <path
+                      d="M12 3l2.4 5.2 5.6.7-4.1 3.9 1 5.6-4.9-2.7-4.9 2.7 1-5.6L4 8.9l5.6-.7z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>安装技能</span>
+                  <em>.zip / .md</em>
+                </button>
               </div>
             </Transition>
           </div>
@@ -602,6 +865,14 @@
             multiple
             hidden
             @change="onFiles"
+          />
+          <!-- 技能包：zip 里放 SKILL.md + references，或者直接传一个 .md -->
+          <input
+            ref="skillFileEl"
+            type="file"
+            accept=".zip,.md,application/zip,text/markdown"
+            hidden
+            @change="onSkillPack"
           />
           <div class="ap-field-right">
             <!-- 上下文用量：点开看分段构成。浮层挂在这个 wrapper 里，所以
@@ -837,7 +1108,17 @@ import {
   currentThinking,
   thinkingEnabled,
   setThinking,
+  skills,
+  currentSkill,
+  skillById,
+  skillNameOf,
+  loadSkills,
+  setSkill,
+  fetchSkillDetail,
+  saveSkill,
+  removeSkill,
 } from "../composables/useAgent.js";
+import { toast } from "../composables/useToast.js";
 import { openDialog } from "../stores/dialogs.js";
 // 拖产物进画布复用资产库那套私有类型：画布那边已经有「落空白处建节点 /
 // 落节点上追加素材」的分支，这里只管把引用塞进去，不重复实现投放逻辑
@@ -888,7 +1169,7 @@ function startNewSession() {
 }
 
 // ---------------------------------------------------------------- 对话列表气泡
-// 一条对话就是一个角色：左上角是当前对话，点一下弹出对话列表
+// 左上角是当前对话，点一下弹出对话列表
 const convOpen = ref(false);
 // 等二次确认的那条对话（点 × 先挂到这里，气泡里出确认条，不再弹系统 alert）
 const pendingDel = ref("");
@@ -960,6 +1241,9 @@ async function commitRename() {
 function onDocPointerDown(event) {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest(".ap-plus-wrap") && !event.target.closest(".ap-plus-menu")) plusOpen.value = false;
+  if (!event.target.closest(".ap-skill-menu") && !event.target.closest(".ap-skill-pick")) {
+    skillMenuOpen.value = false;
+  }
   if (!event.target.closest(".ap-usage") && !event.target.closest(".ap-usage-pop")) usageOpen.value = false;
   // 思考强度气泡是 Teleport 到 body 的，不在 .ap-msw 里，得单独放行
   if (!event.target.closest(".ap-msw") && !event.target.closest(".ap-think-tip")) closeModelMenu();
@@ -1241,6 +1525,241 @@ function openSettings() {
   openDialog("agent-settings");
 }
 
+// ---------------------------------------------------------------- 技能
+// 技能是对话级设置：切换不新开会话、也不清历史，下一条消息生效。
+// 入口两个：输入框里敲 /（↑↓ 选、回车确认），以及输入框上方的技能 chip。
+const skillMenuOpen = ref(false);
+const skillIndex = ref(0);
+const currentSkillItem = computed(() => skillById(currentSkill.value));
+
+const SKILL_MODES = [
+  { id: "addon", label: "叠加", hint: "画布能力全保留，只追加技能指令" },
+  { id: "replace", label: "替换", hint: "技能指令替换画布行为层，工具可按白名单收窄" },
+  { id: "chat", label: "纯聊天", hint: "不发任何工具，只做问答与写作" },
+];
+
+function openSkillMenu() {
+  const at = skills.value.findIndex((item) => item.id === currentSkill.value);
+  skillIndex.value = Math.max(0, at);
+  skillMenuOpen.value = true;
+}
+
+function toggleSkillMenu() {
+  if (skillMenuOpen.value) {
+    skillMenuOpen.value = false;
+    return;
+  }
+  openSkillMenu();
+}
+
+function switchSkill(id) {
+  const item = setSkill(id);
+  skillMenuOpen.value = false;
+  plusOpen.value = false;
+  if (!item) return;
+  // 分隔线只是界面提示：落盘和发给模型的请求都会按 role 过滤掉。
+  // 空对话里还没什么可分隔的，就只靠上面的 chip 表达
+  if (messages.value.length) {
+    messages.value.push({ role: "divider", text: `已切换到「${item.name}」` });
+    nextTick(scrollToEnd);
+  }
+}
+
+// ---------------------------------------------------------------- 安装技能
+// 上传 → 后端解包解析 → 这里弹确认窗（可改名 / 改模式）→ 确认后才落盘
+const skillFileEl = ref(null);
+const installOpen = ref(false);
+const installBusy = ref(false);
+const installStage = ref(null); // { token, skill, files }
+const installName = ref("");
+const installId = ref("");
+const installMode = ref("addon");
+const installError = ref("");
+const installConflict = ref(false);
+const installDone = ref(null);
+
+function pickSkillPack() {
+  plusOpen.value = false;
+  skillFileEl.value?.click();
+}
+
+async function onSkillPack(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  if (!/\.(zip|md|markdown)$/i.test(file.name)) {
+    toast.error("只支持 .zip 或 .md 技能包");
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    toast.error("技能包太大了（上限 5MB）");
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file, file.name);
+  installStage.value = null;
+  installDone.value = null;
+  installError.value = "";
+  installConflict.value = false;
+  installBusy.value = true;
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/skills/install", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok || !data.token) {
+      toast.error(data.error || "技能包解析失败");
+      return;
+    }
+    installStage.value = data;
+    installName.value = data.skill.name || "";
+    installId.value = data.skill.id || "";
+    installMode.value = data.skill.mode || "addon";
+    installOpen.value = true;
+  } catch {
+    toast.error("上传失败，请重试");
+  } finally {
+    installBusy.value = false;
+  }
+}
+
+async function commitInstall({ force = false, rename = false } = {}) {
+  if (!installStage.value || installBusy.value) return;
+  installBusy.value = true;
+  installError.value = "";
+  // 改名并存：只在原 id 后面加后缀，用户还能再手改一次
+  const id = rename ? `${installId.value || installStage.value.skill.id}-2` : installId.value;
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/skills/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: installStage.value.token,
+        id,
+        name: installName.value,
+        mode: installMode.value,
+        force,
+      }),
+    });
+    const data = await res.json();
+    if (res.status === 409) {
+      installConflict.value = true;
+      installError.value = `已有同名技能「${data.name || id}」：可以改名并存，或直接覆盖`;
+      return;
+    }
+    if (!res.ok || !data.skill) {
+      installError.value = data.error || "安装失败";
+      return;
+    }
+    installConflict.value = false;
+    installDone.value = data.skill;
+    await loadSkills();
+    toast(`已安装「${data.skill.name}」`);
+  } catch {
+    installError.value = "安装失败，请重试";
+  } finally {
+    installBusy.value = false;
+  }
+}
+
+function closeInstall() {
+  installOpen.value = false;
+  installStage.value = null;
+  installDone.value = null;
+  installError.value = "";
+  installConflict.value = false;
+}
+
+function useInstalledSkill() {
+  const item = installDone.value;
+  closeInstall();
+  if (item) switchSkill(item.id);
+}
+
+// ---------------------------------------------------------------- 技能详情
+// 技能行右侧的铅笔打开：正文 / 文件清单 / 改名 / 改模式 / 删除。
+// 内置技能没有文件可改，列表里不给铅笔
+const detailOpen = ref(false);
+const skillDetail = ref(null); // {id, name, mode, body, files…}
+const detailBusy = ref(false);
+const detailError = ref("");
+const detailName = ref("");
+const detailMode = ref("addon");
+const detailPendingDel = ref("");
+
+// 面板头部「已安装 N 个」：只数外部技能，内置的画布助手 / 纯聊天不算装进来的
+const installedCount = computed(() => skills.value.filter((item) => !item.builtin).length);
+
+function modeLabel(mode) {
+  const hit = SKILL_MODES.find((item) => item.id === mode);
+  return hit ? hit.label : mode;
+}
+
+async function openSkillDetail(id) {
+  skillMenuOpen.value = false;
+  detailOpen.value = true;
+  skillDetail.value = null;
+  detailError.value = "";
+  detailPendingDel.value = "";
+  await loadSkillDetail(id);
+}
+
+async function loadSkillDetail(id) {
+  detailError.value = "";
+  detailBusy.value = true;
+  try {
+    const data = await fetchSkillDetail(id);
+    skillDetail.value = data;
+    detailName.value = data.name || "";
+    detailMode.value = data.mode || "addon";
+  } catch (err) {
+    detailError.value = err.message;
+  } finally {
+    detailBusy.value = false;
+  }
+}
+
+function closeSkillDetail() {
+  detailOpen.value = false;
+  skillDetail.value = null;
+  detailError.value = "";
+  detailPendingDel.value = "";
+}
+
+async function saveSkillDetail() {
+  if (!skillDetail.value || detailBusy.value) return;
+  detailBusy.value = true;
+  detailError.value = "";
+  try {
+    await saveSkill(skillDetail.value.id, {
+      name: detailName.value,
+      mode: detailMode.value,
+    });
+    toast("已保存");
+    // 重新拉一次：名字 / 模式以磁盘上的 frontmatter 为准，避免界面和文件不一致
+    await loadSkillDetail(skillDetail.value.id);
+  } catch (err) {
+    detailError.value = err.message;
+  } finally {
+    detailBusy.value = false;
+  }
+}
+
+async function deleteSkillFromDetail() {
+  const id = detailPendingDel.value;
+  if (!id || detailBusy.value) return;
+  const name = skillDetail.value ? skillDetail.value.name : id;
+  detailBusy.value = true;
+  detailError.value = "";
+  try {
+    await removeSkill(id);
+    toast(`已删除「${name}」`);
+    closeSkillDetail();
+  } catch (err) {
+    detailError.value = err.message;
+  } finally {
+    detailBusy.value = false;
+  }
+}
+
 // ---------------------------------------------------------------- 上下文用量
 // 后端每轮请求前推一次 { prompt, limit, parts }；还没跑过任何一轮时按配置里的
 // 上限先显示 0，不至于空着
@@ -1283,6 +1802,30 @@ const usageLabel = computed(() =>
 let controller = null;
 
 function onKeydown(event) {
+  // 技能面板开着时键盘归它用：↑↓ 选、回车确认、Esc 关掉
+  if (skillMenuOpen.value) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const total = skills.value.length;
+      if (total) {
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        skillIndex.value = (skillIndex.value + step + total) % total;
+      }
+      return;
+    }
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      const item = skills.value[skillIndex.value];
+      if (item) switchSkill(item.id);
+      return;
+    }
+  }
+  // 输入框还空着时敲 / 弹技能面板；选完不会在框里留下 "/xxx"
+  if (event.key === "/" && !draft.value.trim()) {
+    event.preventDefault();
+    openSkillMenu();
+    return;
+  }
   if (event.key !== "Enter") return;
   if (event.isComposing || event.shiftKey || streaming.value) return;
   event.preventDefault();
@@ -1353,6 +1896,8 @@ async function send() {
     streaming: true,
     // 这次回答用的模型：气泡下方标出来，切换模型后历史里仍能分清是谁答的
     model: currentModel.value,
+    // 用的哪个技能：脚注是「技能名 · 模型」
+    skill: currentSkill.value,
     toolTrace: [],
     // 待确认的写类工具：[{commandId, name, args, state, result}]
     pendingOps: [],
@@ -1379,7 +1924,11 @@ async function send() {
         model: currentModel.value,
         // 思考强度：连接里自定义的可选值之一（default = 不发参数）
         thinking: currentThinking.value,
+        // 当前技能：后端按它的 mode 决定 system 尾段和工具集
+        skill: currentSkill.value,
         messages: messages.value
+          // 切换技能的分隔线只是界面提示，不发给模型
+          .filter((m) => m.role !== "divider")
           .filter((m) => !m.error && (m.text || (m.images && m.images.length) || (m.files && m.files.length)))
           .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images })),
       }),
@@ -2264,8 +2813,9 @@ onMounted(() => {
     attachRailObserver();
     layoutDots();
   });
-  // 先拉模型配置再拉会话：switchSession 恢复会话绑定的模型时需要知道有哪些连接
-  loadAgentConfig().then(() => loadSessions()).then(() => {
+  // 先拉模型配置和技能列表再拉会话：switchSession 恢复会话绑定的模型 / 技能时
+  // 需要知道有哪些连接、哪些技能
+  loadAgentConfig().then(() => loadSkills()).then(() => loadSessions()).then(() => {
     // 内存里已经有对话就别再回拉：面板收起是卸载组件，重开时如果无脑 switchSession，
     // 它会 abort 掉进行中的请求、再用服务端历史盖掉内存里的实时消息（服务端这时还没存
     // 这一轮）。只有「刷新后第一次打开」（messages 为空）才需要从服务端恢复
@@ -2308,6 +2858,11 @@ function onEsc(event) {
   if (plusOpen.value) {
     event.stopPropagation();
     plusOpen.value = false;
+    return;
+  }
+  if (skillMenuOpen.value) {
+    event.stopPropagation();
+    skillMenuOpen.value = false;
     return;
   }
   emit("close");
@@ -4319,4 +4874,352 @@ function onEsc(event) {
 .an-btn.is-primary:hover {
   filter: brightness(1.08);
 }
+
+/* ------------------------------------------------------------ 安装技能弹窗 */
+.an-desc {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.an-error {
+  color: var(--c-danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.an-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.an-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.an-mode b {
+  font-size: 12px;
+}
+
+.an-mode span {
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.an-mode.is-on {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 10%, transparent);
+}
+
+/* 危险操作：跟对话窗一样只靠红字和描边，不铺一块实心红 */
+.an-btn.is-danger {
+  border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+  background: transparent;
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
+.an-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  border-color: var(--c-danger);
+}
+
+.an-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ------------------------------------------------------------ 技能 chip / 面板 */
+/* 输入框上方常驻一行：左边是当前技能（可点 × 切回），右边是切换入口 */
+.ap-skill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.ap-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 72%;
+  padding: 3px 7px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface-3);
+  color: var(--c-text);
+  font-size: 11.5px;
+}
+
+.ap-skill-ico {
+  flex: none;
+  color: var(--c-accent);
+}
+
+.ap-skill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ap-skill-x {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+}
+
+.ap-skill-x:hover {
+  background: var(--c-hover);
+  color: var(--c-text);
+}
+
+.ap-skill-pick {
+  margin-left: auto;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ap-skill-pick:hover {
+  background: var(--c-hover);
+  color: var(--c-text);
+}
+
+/* 敲 / 弹出的技能面板：浮在输入框正上方，和加号菜单同一套视觉。
+   这里不滚：头部要一直停在顶上，只让下面的列表滚 */
+.ap-skill-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 13;
+  padding: 5px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 12px;
+  background: var(--c-surface);
+  box-shadow: 0 14px 34px var(--c-shadow);
+}
+
+/* 技能列表：技能一多就自己滚，头部（选择技能 · 已安装 N 个）不动 */
+.ap-skill-list {
+  max-height: 244px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ap-skill-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 6px;
+  color: var(--c-muted);
+  font-size: 11px;
+}
+
+.ap-skill-menu-head em {
+  font-style: normal;
+}
+
+.ap-skill-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ap-skill-item.is-active {
+  background: var(--c-hover);
+}
+
+.ap-skill-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+/* 编辑图标：钉在标题行最右边，不跟着文字跑 */
+.ap-skill-edit {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+}
+
+.ap-skill-edit:hover {
+  background: var(--c-hover);
+  color: var(--c-text);
+}
+
+.ap-skill-item-top i {
+  color: var(--c-muted);
+  font-style: normal;
+  font-size: 10px;
+}
+
+/* 模式标签：叠加 / 替换 / 纯聊天。列表行和输入框上方的 chip 共用 */
+.ap-skill-mode {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  border-radius: 5px;
+  color: var(--c-muted);
+  font-style: normal;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.ap-skill-item-top i.is-on {
+  color: var(--c-accent);
+}
+
+.ap-skill-item-desc {
+  color: var(--c-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.ap-skill-menu-empty {
+  padding: 10px 8px;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------ 技能详情窗口 */
+.mg-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--c-text);
+  font-size: 12.5px;
+}
+
+.mg-meta {
+  color: var(--c-muted);
+  font-size: 11px;
+}
+
+.mg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* 正文：只读一段，超长自己滚，不把弹窗顶出屏幕。
+   底色用对话区那档 --c-inset，比面板再暗一档，正文像消息流一样沉下去 */
+.mg-body {
+  margin: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-inset);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mg-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mg-file {
+  padding: 2px 7px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  color: var(--c-muted);
+  font-size: 10.5px;
+}
+
+.mg-file em {
+  margin-left: 5px;
+  font-style: normal;
+  opacity: 0.75;
+}
+
+.mg-del {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--c-danger);
+  border-radius: 10px;
+  background: var(--c-danger-soft, color-mix(in srgb, var(--c-danger) 10%, transparent));
+  color: var(--c-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* 切换技能的分隔线：老消息在新设置之前，视觉上切一刀 */
+.ap-msg.is-divider {
+  display: block;
+  padding: 2px 0;
+}
+
+.ap-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--c-muted);
+  font-size: 11px;
+}
+
+.ap-divider::before,
+.ap-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--c-line);
+}
+
 </style>

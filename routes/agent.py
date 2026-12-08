@@ -8,6 +8,7 @@ from aiohttp import web
 from ..core.settings import _load_settings, _save_settings
 from ..core import secret as _secret
 from ..core import agent_tools as _agent_tools
+from ..core import skills as _skills
 from ..core.agent import (
     _list_sessions,
     _load_session,
@@ -174,6 +175,9 @@ async def save_session(request):
         # 助手这条回复是哪个模型答的：切换模型后历史上仍要标出当时的模型
         if item.get("model"):
             entry["model"] = str(item.get("model"))[:120]
+        # 这条回复用的是哪个技能：脚注上「技能名 · 模型」要能还原
+        if item.get("skill"):
+            entry["skill"] = str(item.get("skill"))[:60]
         # 生成产物：只有引用，不存图本身
         if item.get("results"):
             cleaned_results = _clean_results(item.get("results"))
@@ -197,6 +201,9 @@ async def save_session(request):
         session["model"] = str(payload.get("model") or "")[:120]
     if "thinking" in payload:
         session["thinking"] = str(payload.get("thinking") or "")[:120]
+    # 这条会话当前用哪个技能：切回来时前端据此恢复
+    if "skill" in payload:
+        session["skill"] = str(payload.get("skill") or "")[:60]
     _save_session(session_id, session)
     return web.json_response({"ok": True, "id": session_id, "name": session["name"]})
 
@@ -603,19 +610,20 @@ def _estimate_tokens(text):
     return cjk + (len(text) - cjk + 3) // 4
 
 
-# 工具 schema 的 token 数固定不变，算一次缓存住（每轮都要推用量，别每轮都 dumps）
-_TOOL_TOKENS = None
+# 工具 schema 的 token 数固定不变，算一次缓存住（每轮都要推用量，别每轮都 dumps）。
+# 技能会收窄工具集，所以按「这次实际发了哪些工具」分开缓存
+_TOOL_TOKENS = {}
 
 
-def _tool_tokens():
-    global _TOOL_TOKENS
-    if _TOOL_TOKENS is None:
+def _tool_tokens(specs):
+    key = tuple(spec["function"]["name"] for spec in specs)
+    if key not in _TOOL_TOKENS:
         try:
-            raw = json.dumps(_agent_tools.tool_specs(), ensure_ascii=False)
+            raw = json.dumps(specs, ensure_ascii=False)
         except Exception:
             raw = ""
-        _TOOL_TOKENS = _estimate_tokens(raw)
-    return _TOOL_TOKENS
+        _TOOL_TOKENS[key] = _estimate_tokens(raw)
+    return _TOOL_TOKENS[key]
 
 
 # 上游不支持 stream_options 的（400 报 unknown field）记在这里，之后不再带这个参数。
@@ -703,7 +711,7 @@ def _real_usage_payload(estimate, real):
     return out
 
 
-def _usage_payload(messages, cfg):
+def _usage_payload(messages, cfg, specs):
     """本次请求的上下文用量估算。
 
     不直接展示：上游只回 prompt_tokens 总数、不给拆分，所以拿它当基准，
@@ -729,7 +737,7 @@ def _usage_payload(messages, cfg):
                 elif part.get("type") == "image_url":
                     # 每张图按 DashScope 常见折算记 1200 token（和裁剪时同一口径）
                     history_tokens += 1200
-    tools_tokens = _tool_tokens()
+    tools_tokens = _tool_tokens(specs)
     limit = int(cfg.get("context_tokens") or 128) * 1024
     return {
         "prompt": system_tokens + tools_tokens + history_tokens,
@@ -889,11 +897,12 @@ def _attach_snapshot(messages, canvas_ctx):
     messages.append({"role": "user", "content": block})
 
 
-def _build_messages(raw_messages, cfg, use_vision, canvas_id=None):
+def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
     """把前端消息列表转成上游格式，并按轮数 / token 预算装填"""
     # system 必须逐字不变：它是前缀缓存的第一段，任何变动都会让缓存失效。
-    # 画布快照这种每轮都变的内容一律不进 system，见 _attach_snapshot
-    system = _AGENT_SYSTEM_PROMPT
+    # 画布快照这种每轮都变的内容一律不进 system，见 _attach_snapshot。
+    # 技能指令是会话级设置，切换技能才会变，可以放在这里
+    system = _skills.build_system(_AGENT_SYSTEM_PROMPT, skill or {})
     canvas_ctx = _canvas_context(canvas_id)
     messages = [{"role": "system", "content": system}]
     turns = int(cfg.get("context_turns", 10))
@@ -1005,6 +1014,11 @@ async def agent_chat(request):
     canvas_id = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
     # 让 list_nodes / get_node / generate 这些工具读到同一张画布的快照
     _current_canvas.set(canvas_id)
+    # 技能是会话级设置：切换技能只是换 system 的尾段和工具集，不清历史、不新开会话。
+    # 技能被删掉了就退回画布助手，不能让整条对话发不出去
+    skill = _skills.resolve_skill(payload.get("skill"))
+    # load_skill 工具靠这个知道该读哪个技能；顺便重置「本次已读」
+    _skills.begin_turn(skill["id"])
 
     def sse(obj):
         # 必须是 bytes：aiohttp 的 StreamResponse.write() 只收 bytes / bytearray / memoryview，
@@ -1017,7 +1031,7 @@ async def agent_chat(request):
             isinstance(item, dict) and isinstance(item.get("images"), list) and item["images"]
             for item in raw_messages
         )
-        messages = _build_messages(raw_messages, cfg, use_vision, canvas_id)
+        messages = _build_messages(raw_messages, cfg, use_vision, canvas_id, skill)
     except Exception as exc:
         import traceback
 
@@ -1044,19 +1058,22 @@ async def agent_chat(request):
     # 没标记 = 一个参数都不带，完全走上游模型自己的默认行为
     thinking_on = model in (cfg.get("thinking_models") or [])
     thinking_path = ""
+    # 这次发给上游的工具集由技能决定：chat 模式是空列表（连 tools 参数都不发）
+    specs = _skills.tools_for_skill(skill)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             rounds = max(1, min(int(cfg.get("tool_rounds") or _agent_tools.MAX_TOOL_ROUNDS), 50))
             for _round in range(rounds):
                 body = {"model": model, "messages": messages, "stream": True}
-                body["tools"] = _agent_tools.tool_specs()
-                body["tool_choice"] = "auto"
+                if specs:
+                    body["tools"] = specs
+                    body["tool_choice"] = "auto"
                 # 采样参数 / 输出上限：填了才发，留空就是服务商默认
                 _apply_sampling(body, cfg)
                 # 上下文用量只报上游实测值，不推估算：估的数看着像真的，反而误导。
                 # estimate 仍然算，但只用来把「系统 / 工具 / 消息」的拆分按比例
                 # 缩放到上游给的真实总数上（上游只回总数，不给拆分）
-                estimate = _usage_payload(messages, cfg)
+                estimate = _usage_payload(messages, cfg, specs)
                 # 让上游在流末尾多给一帧 usage（真实 prompt_tokens）
                 if base_url not in _NO_STREAM_USAGE:
                     body["stream_options"] = {"include_usage": True}

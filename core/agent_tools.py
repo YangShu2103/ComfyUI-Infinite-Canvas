@@ -299,6 +299,32 @@ TOOL_SPECS = [
             },
         },
     },
+    # ------------------------------------------------------------ 技能
+    {
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": (
+                "读取当前技能的说明文件。系统提示词里只给了技能的一句话简介，"
+                "具体做法都在这份说明里：先不传 file 读 SKILL.md，"
+                "再按它提到的 references/xxx.md 用 file 逐个按需读取。"
+                "同一次回答里同一个文件不要重复读。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "技能目录里的相对路径，例如 references/style.md；留空读 SKILL.md",
+                    },
+                    "skill": {
+                        "type": "string",
+                        "description": "技能 id 或名称，留空表示当前这条对话用的技能",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 # 生成类工具：后端直接执行，产物通过 SSE 推给前端展示
@@ -363,9 +389,16 @@ def _normalize_image_paths(workflow):
         inputs["image_paths"] = _resolve_media_value(value, "image_list")
 
 
-def tool_specs():
-    """返回给上游的 tools 数组"""
-    return TOOL_SPECS
+def tool_specs(names=None):
+    """返回给上游的 tools 数组。
+
+    names 为 None 表示全量；传名单时只保留名单里的工具（技能的 replace 模式
+    用白名单收窄工具集，画布基础工具一个都不在名单里就真的一个都不发）。
+    """
+    if names is None:
+        return TOOL_SPECS
+    wanted = set(names)
+    return [spec for spec in TOOL_SPECS if spec["function"]["name"] in wanted]
 
 
 # 下拉框选项回给模型时的上限：模型文件名这类字段可能有几十上百个选项，
@@ -586,6 +619,12 @@ def exec_read_tool(name, args):
                 for item in shown
             ],
         }
+
+    if name == "load_skill":
+        from . import skills as _skills
+
+        # 当前技能是 routes/agent.py 按请求设进去的，这里只负责读文件
+        return _skills.read_skill_file(args.get("skill") or "", args.get("file") or "")
 
     return False, {
         "error": (

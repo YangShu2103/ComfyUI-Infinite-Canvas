@@ -2,7 +2,13 @@
   <!-- 遮罩：弹窗开着时盖住画布和所有面板，画布上的东西点不到、拖不动；
        点遮罩不关弹窗（表单里可能有没保存的改动），Esc / 右上角关闭 -->
   <div class="float-mask" aria-hidden="true" />
-  <div class="float-window" role="dialog" :aria-label="title" :style="{ width, height }">
+  <div
+    class="float-window"
+    :class="{ 'is-chat': tone === 'chat' }"
+    role="dialog"
+    :aria-label="title"
+    :style="{ width, height }"
+  >
     <header class="float-head">
       <span class="float-title">{{ title }}</span>
       <button class="float-close" title="关闭" @click="emit('close')">
@@ -29,6 +35,8 @@ defineProps({
   title: { type: String, default: "" },
   width: { type: String, default: "80vw" },
   height: { type: String, default: "80vh" },
+  // 底色：空 = 通用弹窗（--c-panel），chat = 跟对话窗同一套（--c-surface）
+  tone: { type: String, default: "" },
 });
 
 const emit = defineEmits(["close"]);
@@ -65,6 +73,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEsc));
   border-radius: 20px;
   background: var(--c-panel);
   box-shadow: 0 20px 60px var(--c-shadow);
+}
+
+/* 跟对话窗同一套配色：底色用对话面板的 surface，不再用通用灰 */
+.float-window.is-chat {
+  background: var(--c-surface);
 }
 
 .float-head {

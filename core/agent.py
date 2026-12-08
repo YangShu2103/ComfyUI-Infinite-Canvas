@@ -42,6 +42,8 @@ def _new_session():
         "model": "",
         # 思考强度（连接里自定义的可选值之一）：输入框上方随时可切
         "thinking": "",
+        # 这条会话用的技能 id（空 = 画布助手）：技能是对话级设置，不新开会话
+        "skill": "",
         "messages": [],
     }
 
@@ -69,6 +71,7 @@ def _list_sessions():
                 "count": len(data.get("messages") or []),
                 "provider": str(data.get("provider") or ""),
                 "model": str(data.get("model") or ""),
+                "skill": str(data.get("skill") or ""),
             }
         )
     items.sort(key=lambda item: item["updated"], reverse=True)

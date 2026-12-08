@@ -38,6 +38,10 @@ from .comfy import (
 from .timeline import (
     timeline_export_start, timeline_export_status, timeline_export_cancel,
 )
+from .skills import (
+    list_skills, install_skill, commit_skill, delete_skill, get_skill_detail,
+    update_skill,
+)
 
 
 def register(app):
@@ -64,6 +68,12 @@ def register(app):
             web.delete(f"{API_PREFIX}/agent/sessions/{{session_id}}", delete_session),
             web.post(f"{API_PREFIX}/agent/canvas", save_canvas_snapshot),
             web.get(f"{API_PREFIX}/agent/canvas", get_canvas_snapshot),
+            web.get(f"{API_PREFIX}/agent/skills", list_skills),
+            web.post(f"{API_PREFIX}/agent/skills/install", install_skill),
+            web.post(f"{API_PREFIX}/agent/skills/commit", commit_skill),
+            web.get(f"{API_PREFIX}/agent/skills/{{skill_id}}", get_skill_detail),
+            web.patch(f"{API_PREFIX}/agent/skills/{{skill_id}}", update_skill),
+            web.delete(f"{API_PREFIX}/agent/skills/{{skill_id}}", delete_skill),
             web.get(f"{API_PREFIX}/workflows", list_workflows),
             web.post(f"{API_PREFIX}/workflows", save_workflow),
             web.put(f"{API_PREFIX}/workflows/order", reorder_workflows),

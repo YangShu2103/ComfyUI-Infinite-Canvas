@@ -32,6 +32,81 @@ export const currentModel = ref("");
 // 思考强度：连接里配的可选值之一（"default" 表示不传参数，走上游默认）
 export const currentThinking = ref("");
 
+// ------------------------------------------------------------ 技能（skill）
+// 技能是对话级设置：切换只影响后续消息，不新开会话、也不清历史。
+// 内置 canvas / chat 由后端代码提供，外部技能是 data/skills/<id>/SKILL.md
+export const skills = ref([]); // [{id, name, description, mode, tools, builtin}]
+export const currentSkill = ref("canvas");
+
+export function skillById(id) {
+  return skills.value.find((item) => item.id === id) || null;
+}
+
+/** 技能名（脚注 / 分隔线 / chip 用）：技能被删了就退回内置名 */
+export function skillNameOf(id) {
+  const item = skillById(id) || skillById("canvas");
+  return item ? item.name : "画布助手";
+}
+
+export async function loadSkills() {
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/skills");
+    const data = await res.json();
+    skills.value = data.skills || [];
+    // 正在用的技能被删掉了：退回画布助手，别留一个后端认不出的 id
+    if (!skills.value.some((item) => item.id === currentSkill.value)) {
+      currentSkill.value = "canvas";
+    }
+  } catch {
+    /* 服务未就绪时静默 */
+  }
+}
+
+/** 切换技能：只改这条对话的设置，下一条消息立刻生效 */
+export function setSkill(id) {
+  const item = skillById(id);
+  if (!item || item.id === currentSkill.value) return null;
+  currentSkill.value = item.id;
+  // 用户可能切完就关面板：立刻落盘，别等发消息
+  flushMessages();
+  return item;
+}
+
+/** 管理界面用：读某个技能的正文和文件清单 */
+export async function fetchSkillDetail(id) {
+  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "读取技能失败");
+  return data;
+}
+
+/** 改已装技能的名字 / 模式 */
+export async function saveSkill(id, { name = "", mode = "" } = {}) {
+  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, mode }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "保存失败");
+  await loadSkills();
+  return data.skill;
+}
+
+/** 删除已装技能；删掉的正好是当前技能时，切回画布助手并落盘 */
+export async function removeSkill(id) {
+  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "删除失败");
+  const wasCurrent = currentSkill.value === id;
+  // loadSkills 会把失效的 currentSkill 归到 canvas，这里只需把结果落盘
+  await loadSkills();
+  if (wasCurrent) flushMessages();
+  return true;
+}
+
 export function providerById(id) {
   return providers.value.find((item) => item.id === id) || null;
 }
@@ -273,6 +348,7 @@ export async function switchSession(id, force = false) {
     currentProvider.value = pick.provider;
     currentModel.value = pick.model;
     currentThinking.value = normalizeThinking(pick.provider, "");
+    currentSkill.value = "canvas";
     return;
   }
   // 读回来之前先标成「没加载」，避免这期间发出的落盘把服务端历史冲掉
@@ -295,6 +371,9 @@ export async function switchSession(id, force = false) {
     }
     // 思考强度也按会话恢复；值被从配置里删掉了就归到默认值
     currentThinking.value = normalizeThinking(currentProvider.value, data.thinking || "");
+    // 技能跟着会话走：切回这条对话就恢复当时用的技能（被删了就用画布助手）
+    const savedSkill = data.skill || "canvas";
+    currentSkill.value = skillById(savedSkill) ? savedSkill : "canvas";
     messages.value = (data.messages || []).map((m) => {
       const msg = {
         role: m.role,
@@ -303,6 +382,8 @@ export async function switchSession(id, force = false) {
         error: !!m.error,
         // 助手回复当时用的模型名：切换模型后历史里仍标着原来的
         model: m.model || "",
+        // 这条回复当时用的技能：脚注上「技能名 · 模型」
+        skill: m.skill || "",
       };
       // 生成产物只存了 refs，这里重新拼出 /view 地址
       if (m.results && m.results.length) msg.results = resultsFromRefs(m.results);
@@ -334,6 +415,8 @@ export function newSession() {
   currentProvider.value = pick.provider;
   currentModel.value = pick.model;
   currentThinking.value = normalizeThinking(pick.provider, "");
+  // 新会话按默认技能开，不继承上一条对话的技能
+  currentSkill.value = "canvas";
   // 新会话本来就是空的，落盘覆盖是正常行为
   messagesLoaded.value = true;
   // 打上标记：接下来 loadSessions（关面板重开 / 刷新）不许自动选中旧会话
@@ -429,7 +512,11 @@ export async function flushMessages() {
     provider: currentProvider.value,
     model: currentModel.value,
     thinking: currentThinking.value,
+    // 当前技能：切回来时恢复（不落盘的话刷新就回到画布助手了）
+    skill: currentSkill.value,
     messages: messages.value
+      // 切换技能的分隔线只是界面提示，不进历史、也不发给模型
+      .filter((m) => m.role !== "divider")
       // 只有生成产物、正文为空的消息也要存：否则刷新一下图就没了
       .filter(
         (m) =>
@@ -470,6 +557,8 @@ export async function flushMessages() {
         }
         // 助手回复用的模型：切换模型后历史里仍要标出当时是哪个答的
         if (m.role === "assistant" && m.model) item.model = m.model;
+        // 助手回复用的技能：脚注要还原「技能名 · 模型」
+        if (m.role === "assistant" && m.skill) item.skill = m.skill;
         return item;
       }),
   };
