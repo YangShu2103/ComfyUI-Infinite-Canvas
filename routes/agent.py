@@ -80,7 +80,19 @@ async def list_sessions(request):
 
 
 async def create_session(request):
+    """新建会话：允许带上名字（弹窗里填的），没带就按默认。
+
+    弹窗建出来的对话会立刻落盘，否则刷新后名字就回默认了。
+    """
     session = _new_session()
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if isinstance(payload, dict):
+        name = str(payload.get("name") or "").strip()
+        if name:
+            session["name"] = name[:60]
     _save_session(session["id"], session)
     return web.json_response(session)
 
@@ -100,11 +112,12 @@ async def save_session(request):
     except Exception:
         return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
     messages = payload.get("messages")
-    if not isinstance(messages, list):
-        return web.json_response({"error": "缺少 messages"}, status=400)
+    # 不带 messages 就是局部更新（比如只改名），带了就必须是数组
+    if messages is not None and not isinstance(messages, list):
+        return web.json_response({"error": "messages 必须是数组"}, status=400)
     # 消息体可能带大图 data URL，限制单条长度防止失控
     cleaned = []
-    for item in messages[-200:]:
+    for item in (messages or [])[-200:]:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role") or "user")
@@ -168,11 +181,12 @@ async def save_session(request):
                 entry["results"] = cleaned_results
         cleaned.append(entry)
     session_id, session = _ensure_session(session_id)
-    previous = session.get("messages") or []
-    # 新列表比已存的短：多半是前端没读回历史就落盘了，先备份旧版本再覆盖
-    if previous and len(cleaned) < len(previous):
-        _backup_session(session_id, session)
-    session["messages"] = cleaned
+    if isinstance(messages, list):
+        previous = session.get("messages") or []
+        # 新列表比已存的短：多半是前端没读回历史就落盘了，先备份旧版本再覆盖
+        if previous and len(cleaned) < len(previous):
+            _backup_session(session_id, session)
+        session["messages"] = cleaned
     name = str(payload.get("name") or "").strip()
     if name:
         session["name"] = name[:60]

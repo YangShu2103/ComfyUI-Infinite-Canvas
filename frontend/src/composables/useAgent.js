@@ -3,6 +3,7 @@
  * 面板关闭再打开时状态还在（刷新页面从后端重新加载会话列表）。
  */
 import { ref } from "vue";
+import { toast } from "./useToast.js";
 
 export const sessions = ref([]); // [{id, name, updated, count}]
 export const currentId = ref(""); // 当前会话 id，空串表示还没建
@@ -339,15 +340,61 @@ export function newSession() {
   setFresh(true);
 }
 
+/** 弹窗里新建对话：名字要立刻落盘，否则刷新后又回默认。
+ *  建不出来就退回「发第一条消息时再建」，至少不挡用户说话。 */
+export async function createSession({ name = "" } = {}) {
+  newSession();
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name || "新对话" }),
+    });
+    const data = await res.json();
+    if (!data || !data.id) return;
+    currentId.value = data.id;
+    setFresh(false);
+    await loadSessions();
+  } catch {
+    /* 服务未就绪：先聊，发第一条消息时会自动建 */
+  }
+}
+
+/** 改会话名：只 PUT 名字，后端走部分更新（不动消息） */
+export async function renameSession(id, name) {
+  const item = sessions.value.find((s) => s.id === id);
+  const previous = item?.name;
+  if (item) item.name = name;
+  try {
+    const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) throw new Error("bad status");
+    toast(`已改名为「${name}」`);
+  } catch {
+    // 落盘失败就退回原名，别让界面显示一个服务端没有的名字
+    if (item && previous !== undefined) item.name = previous;
+    toast.error("改名失败，请重试");
+  }
+}
+
 /** 删除会话并切走 */
 export async function removeSession(id) {
+  // 名字要在删之前取：删完 sessions 里就没这条了
+  const name = sessions.value.find((s) => s.id === id)?.name || "对话";
+  let ok = true;
   try {
-    await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
+    const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
+    ok = res.ok;
   } catch {
+    ok = false;
     /* 删不掉也照删本地 */
   }
+  if (!ok) toast.error("服务端没删掉，本地已移除");
   sessions.value = sessions.value.filter((s) => s.id !== id);
   try {
     localStorage.removeItem(USAGE_KEY + id);
@@ -369,6 +416,7 @@ export async function removeSession(id) {
       setFresh(false);
     }
   }
+  toast(`已删除「${name}」`);
 }
 
 /** 当前消息落盘：没有 id 就先建会话 */
