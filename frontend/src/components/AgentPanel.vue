@@ -231,19 +231,21 @@
       </div>
     </Transition>
 
-    <div ref="bodyEl" class="ap-body">
-      <div v-if="!messages.length" class="ap-empty">
-        <p>我可以帮你操作画布：建节点、填参数、跑图、跑视频、改图。</p>
-        <p class="ap-empty-hint">
-          说「画一只橘猫」直接出图；说「把刚才那张发给我」会贴到对话里；说「建个节点叫 X」才动画布。
-        </p>
-      </div>
-      <div
-        v-for="(msg, i) in messages"
-        :key="i"
-        class="ap-msg"
-        :class="`is-${msg.role}`"
-      >
+    <div class="ap-main">
+      <div ref="bodyEl" class="ap-body" @scroll.passive="onBodyScroll">
+        <div v-if="!messages.length" class="ap-empty">
+          <p>我可以帮你操作画布：建节点、填参数、跑图、跑视频、改图。</p>
+          <p class="ap-empty-hint">
+            说「画一只橘猫」直接出图；说「把刚才那张发给我」会贴到对话里；说「建个节点叫 X」才动画布。
+          </p>
+        </div>
+        <div
+          v-for="(msg, i) in messages"
+          :key="i"
+          class="ap-msg"
+          :class="`is-${msg.role}`"
+          :data-msg-i="i"
+        >
         <div v-if="hasBubble(msg)" class="ap-bubble" :class="{ 'is-error': msg.error }">
           <!-- 附件缩略图：图片可点开新标签页看原图 -->
           <div v-if="msg.images && msg.images.length" class="ap-attachments">
@@ -257,6 +259,55 @@
             >
               <img :src="img" alt="附件" />
             </a>
+          </div>
+          <!-- 附件：视频 / 音频只列名字（文件在 input 目录里），
+               粘贴的长文本收成一张卡片（正文随消息发给模型，这里不铺开） -->
+          <div v-if="msg.files && msg.files.length" class="ap-file-list">
+            <template v-for="(f, j) in msg.files" :key="j">
+              <span v-if="f.kind === 'text'" class="ap-file-card">
+                <span class="ap-file-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="19" height="19">
+                    <path
+                      d="M7.5 2.5h6.2L19 7.8V19a2 2 0 0 1-2 2H7.5a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2z"
+                      fill="currentColor"
+                      opacity=".85"
+                    />
+                    <path d="M13.7 2.5 19 7.8h-5.3z" fill="currentColor" opacity=".45" />
+                    <path
+                      d="M9.5 10.6h5M12 10.6v5.4"
+                      stroke="var(--c-surface-3)"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                </span>
+                <span class="ap-file-body">
+                  <span class="ap-file-name">{{ f.name }}</span>
+                  <span class="ap-file-meta">{{ textMeta(f) }}</span>
+                </span>
+              </span>
+              <span v-else class="ap-file-chip" :title="f.name">
+                <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+                  <path
+                    v-if="f.kind === 'video'"
+                    d="M4 6.5h11a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 15 17.5H4A1.5 1.5 0 0 1 2.5 16V8A1.5 1.5 0 0 1 4 6.5zm12.5 3.2l5-3v10.6l-5-3z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    v-else
+                    d="M9 18V6l10-2v12M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm10-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                {{ f.name }}
+              </span>
+            </template>
           </div>
           <!-- 思考过程：默认折叠，流式期间自动展开 -->
           <details v-if="msg.reasoning" class="ap-think" :open="msg.streaming && !msg.text">
@@ -364,20 +415,27 @@
             </button>
           </div>
           <div v-if="res.items.length" class="ap-gen-grid" :class="`is-${res.items.length > 1 ? 'multi' : 'single'}`">
-            <a
+            <!-- 产物可以直接拖到画布：落空白处新建节点，落节点上给它追加素材；
+                 点一下走节点那套全屏预览（滚轮缩放 / 放大后拖动 / 底部素材条） -->
+            <div
               v-for="(item, ii) in res.items"
               :key="ii"
               class="ap-gen-item"
-              :href="item.url"
-              target="_blank"
-              rel="noopener"
-              :title="item.name"
+              :class="`is-${item.kind || 'image'}`"
+              role="button"
+              tabindex="0"
+              draggable="true"
+              :title="`${item.name}　点击全屏预览，拖到画布新建节点 / 拖到节点上追加素材`"
+              @click="openPreview(res, ii)"
+              @keydown.enter.prevent="openPreview(res, ii)"
+              @dragstart="onItemDragStart($event, res, ii)"
             >
               <img
                 v-if="item.kind === 'image'"
                 :src="item.thumbUrl || item.url"
                 :alt="item.name"
                 loading="lazy"
+                draggable="false"
               />
               <!-- 视频不自动播：一屏好几条时一起响太吵，给播放控件让用户自己点 -->
               <video
@@ -386,6 +444,7 @@
                 controls
                 playsinline
                 preload="metadata"
+                draggable="false"
                 @click.stop
               />
               <audio
@@ -393,17 +452,51 @@
                 :src="item.url"
                 controls
                 preload="metadata"
+                draggable="false"
                 @click.stop
               />
               <span v-else class="ap-gen-file">{{ item.name }}</span>
-            </a>
+            </div>
           </div>
           <pre v-for="(text, ti) in res.texts" :key="`t${ti}`" class="ap-gen-text">{{ text }}</pre>
         </div>
       </div>
+      </div>
+
+      <!-- 右侧轮次圆点：每一轮用户提问一颗，点一下跳到那条，悬停看原话 -->
+      <div v-if="turns.length > 1" ref="railEl" class="ap-dots">
+        <!-- 一条 10 颗高的窗口，整条圆点在里面上下滚（不是逐颗跳）：
+             两端淡出表示上面 / 下面还有轮次，滚到头时对应那一端不淡 -->
+        <div
+          ref="clipEl"
+          class="ap-dot-clip"
+          :class="{ 'no-fade-top': !fadeTop, 'no-fade-bottom': !fadeBottom }"
+        >
+          <div ref="stackEl" class="ap-dot-stack" :style="{ '--stack-y': `-${stackOffset}px` }">
+            <button
+              v-for="(t, k) in turns"
+              :key="t.msgIndex"
+              class="ap-dot"
+              :class="{ 'is-active': activeTurn === k }"
+              type="button"
+              :aria-label="`跳到第 ${k + 1} 轮`"
+              @click="jumpToTurn(t)"
+              @mouseenter="showTurnTip(t, $event)"
+              @mouseleave="hoverTurn = null"
+              @focus="showTurnTip(t, $event)"
+              @blur="hoverTurn = null"
+            >
+              <span class="ap-dot-i" />
+            </button>
+          </div>
+        </div>
+        <Transition name="ap-dot-tip">
+          <div v-if="hoverTurn" class="ap-dot-tip" :style="tipStyle">{{ hoverTurn.text }}</div>
+        </Transition>
+      </div>
     </div>
 
-    <!-- 输入区：附件缩略图 + 发送按钮嵌在输入框右下角；支持拖拽/粘贴图片 -->
+    <!-- 输入区：左下角「+」加文件，右下角是上下文用量 / 模型 / 发送；支持拖拽与粘贴 -->
     <footer
       class="ap-input"
       :class="{ 'is-drop': dragging }"
@@ -411,14 +504,76 @@
       @dragleave.prevent="dragging = false"
       @drop.prevent="onDrop"
     >
-      <div v-if="pendingImages.length" class="ap-pending">
-        <div v-for="(img, i) in pendingImages" :key="i" class="ap-pending-item">
-          <img :src="img" alt="待发送附件" />
-          <button class="ap-pending-del" type="button" title="移除" @click="pendingImages.splice(i, 1)">
-            <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
-            </svg>
-          </button>
+      <div v-if="pendingFiles.length" class="ap-pending">
+        <div
+          v-for="(att, i) in pendingFiles"
+          :key="att.id"
+          class="ap-pending-item"
+          :class="`is-${att.kind}`"
+          :title="att.kind === 'text' ? '' : att.name"
+        >
+          <!-- 粘贴的长文本：没有文件实体，只留一张卡片，正文随消息一起发出去 -->
+          <template v-if="att.kind === 'text'">
+            <span class="ap-file-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="19" height="19">
+                <path
+                  d="M7.5 2.5h6.2L19 7.8V19a2 2 0 0 1-2 2H7.5a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2z"
+                  fill="currentColor"
+                  opacity=".85"
+                />
+                <path d="M13.7 2.5 19 7.8h-5.3z" fill="currentColor" opacity=".45" />
+                <path
+                  d="M9.5 10.6h5M12 10.6v5.4"
+                  stroke="var(--c-surface-3)"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </span>
+            <span class="ap-file-body">
+              <span class="ap-file-name">{{ att.name }}</span>
+              <span class="ap-file-meta">{{ textMeta(att) }}</span>
+            </span>
+            <button
+              class="ap-file-del"
+              type="button"
+              title="移除"
+              @click="pendingFiles.splice(i, 1)"
+            >
+              <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+                <path
+                  d="M6 6l12 12M18 6L6 18"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </template>
+          <template v-else>
+            <img v-if="att.kind === 'image'" :src="att.url" alt="" />
+            <video
+              v-else-if="att.kind === 'video'"
+              :src="att.url"
+              muted
+              playsinline
+              preload="metadata"
+            />
+            <span v-else class="ap-pending-kind">音频</span>
+            <span v-if="att.kind !== 'image'" class="ap-pending-name">{{ att.name }}</span>
+            <span v-if="att.pending" class="ap-pending-loading" aria-hidden="true" />
+            <button
+              class="ap-pending-del"
+              type="button"
+              title="移除"
+              @click="pendingFiles.splice(i, 1)"
+            >
+              <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+              </svg>
+            </button>
+          </template>
         </div>
       </div>
       <div class="ap-field">
@@ -428,74 +583,169 @@
           rows="3"
           name="ic-agent-draft"
           autocomplete="off"
-          placeholder="输入消息，可拖入或粘贴图片…"
+          placeholder="输入消息，可拖入图片 / 视频 / 音频…"
           @keydown="onKeydown"
           @paste="onPaste"
         />
         <div class="ap-field-bar">
-          <button
-            class="ap-attach"
-            type="button"
-            title="添加图片"
-            @click="pickFiles"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.7" />
-              <circle cx="9" cy="10" r="1.6" fill="currentColor" />
-              <path d="M4.5 18l5-5 4 4 2.5-2.5 3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
-            </svg>
-          </button>
+          <!-- 左下角：加文件。菜单先只放「添加文件」，后面要加「引用对话中的文件」
+               「截图提问」这类入口，往这里继续排就行 -->
+          <div class="ap-plus-wrap">
+            <button
+              class="ap-plus"
+              :class="{ 'is-on': plusOpen }"
+              type="button"
+              title="添加"
+              aria-label="添加"
+              @click="plusOpen = !plusOpen"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+            </button>
+            <!-- 菜单挂在按钮自己的容器里：浮在按钮正上方、向右展开 -->
+            <Transition name="ap-menu">
+              <div v-if="plusOpen" class="ap-plus-menu">
+                <button class="ap-plus-item" type="button" @click="pickFiles">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                    <path
+                      d="M20 11.5l-7.6 7.6a4.6 4.6 0 0 1-6.5-6.5l7.7-7.7a3.1 3.1 0 0 1 4.4 4.4l-7.7 7.7a1.6 1.6 0 0 1-2.2-2.2l7-7"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>添加文件</span>
+                  <em>图片 / 视频 / 音频</em>
+                </button>
+              </div>
+            </Transition>
+          </div>
           <input
             ref="fileEl"
             type="file"
-            accept="image/*"
+            accept="image/*,video/*,audio/*"
             multiple
             hidden
             @change="onFiles"
           />
-          <button
-            v-if="streaming"
-            class="ap-send"
-            type="button"
-            title="停止生成"
-            @click="stopStream"
-          >
-            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-              <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" />
-            </svg>
-          </button>
-          <button
-            v-else
-            class="ap-send"
-            type="button"
-            title="发送"
-            :disabled="!draft.trim() && !pendingImages.length"
-            @click="send"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <path
-                d="M12 19V5M6 11l6-6 6 6"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.9"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+          <div class="ap-field-right">
+            <!-- 上下文用量：点开看分段构成。浮层挂在这个 wrapper 里，所以
+                 left:50% 就是用量条的中点，浮层会贴着它正上方展开 -->
+            <div class="ap-usage-wrap">
+              <button
+                class="ap-usage"
+                type="button"
+                :aria-expanded="usageOpen"
+                @click.stop="usageOpen = !usageOpen"
+              >
+                <span class="ap-usage-bar" aria-hidden="true">
+                  <i :style="{ width: `${Math.min(usagePercent, 100)}%` }" />
+                </span>
+                <span class="ap-usage-text">{{ usageLabel }}</span>
+              </button>
+              <Transition name="ap-pop">
+                <div v-if="usageOpen" class="ap-usage-pop" @click.stop>
+                  <div class="ap-usage-pop-title">上下文用量</div>
+                  <div class="ap-usage-pop-main">
+                    <strong class="ap-usage-pop-pct">{{ usage ? `${usagePercent}%` : "—" }}</strong>
+                    <span class="ap-usage-pop-sub">
+                      <template v-if="usage">已使用 {{ fmtTokens(usagePrompt) }} / {{ fmtTokens(usageLimit) }}</template>
+                      <template v-else>回复结束后更新</template>
+                    </span>
+                  </div>
+                  <div v-if="usage" class="ap-usage-seg" aria-hidden="true">
+                    <i class="is-system" :style="{ width: `${usageShare(usageParts.system)}%` }" />
+                    <i class="is-tools" :style="{ width: `${usageShare(usageParts.tools)}%` }" />
+                    <i class="is-messages" :style="{ width: `${usageShare(usageParts.messages)}%` }" />
+                  </div>
+                  <div v-if="usage" class="ap-usage-legend">
+                    <span><i class="is-system" />系统提示词<b>{{ usageShare(usageParts.system) }}%</b></span>
+                    <span><i class="is-tools" />工具定义<b>{{ usageShare(usageParts.tools) }}%</b></span>
+                    <span><i class="is-messages" />对话消息<b>{{ usageShare(usageParts.messages) }}%</b></span>
+                  </div>
+                </div>
+              </Transition>
+            </div>
+            <!-- 模型名：点开就是服务设置，以后多套配置在这里换成下拉 -->
+            <button class="ap-model" type="button" title="模型设置" @click="configOpen = true">
+              <span class="ap-model-name">{{ cfg.model || "未配置模型" }}</span>
+            </button>
+            <button
+              v-if="streaming"
+              class="ap-send"
+              type="button"
+              title="停止生成"
+              @click="stopStream"
+            >
+              <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+                <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" />
+              </svg>
+            </button>
+            <button
+              v-else
+              class="ap-send"
+              type="button"
+              title="发送"
+              :disabled="!draft.trim() && !pendingFiles.length"
+              @click="send"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                <path
+                  d="M12 19V5M6 11l6-6 6 6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </footer>
   </section>
+
+  <!-- 产物全屏预览：直接复用节点上的预览面板，缩放 / 拖动 / 素材条都是同一套手感。
+       挂到 body，避免被面板的宽高和层叠上下文裁掉 -->
+  <Teleport to="body">
+    <div v-if="preview" class="ap-preview" @pointerdown.self="closePreview">
+      <PreviewPane
+        :key="preview.index"
+        :item="preview.media[preview.index]"
+        :media="preview.media.length > 1 ? preview.media : []"
+        :index="preview.index"
+        @select="preview.index = $event"
+      />
+      <button class="ap-preview-exit" type="button" title="关闭 (Esc)" @click="closePreview">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path
+            d="M6 6l12 12M18 6L6 18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   sessions,
   currentId,
   messages,
   streaming,
+  draft,
+  pendingFiles,
+  usage,
+  rememberUsage,
   abortStream,
   setStreamController,
   clearMessages,
@@ -507,12 +757,18 @@ import {
   viewUrlOf,
   thumbUrlOf,
 } from "../composables/useAgent.js";
+// 拖产物进画布复用资产库那套私有类型：画布那边已经有「落空白处建节点 /
+// 落节点上追加素材」的分支，这里只管把引用塞进去，不重复实现投放逻辑
+import { FILE_ASSET_DRAG_TYPE } from "../composables/useLibrary.js";
+// 点开产物用节点上的预览面板，缩放、拖动、素材条都是用户已经熟悉的那套
+import PreviewPane from "./Node/editors/PreviewPane.vue";
 
 const graph = inject("canvasGraph");
 
 const emit = defineEmits(["close"]);
 
-const draft = ref("");
+// draft / pendingFiles 来自 useAgent（模块级）：收起面板再打开，没发出去的草稿和
+// 待发送附件还在；换会话 / 新建会话时由 clearComposer() 清空
 const bodyEl = ref(null);
 
 // ---------------------------------------------------------------- 会话
@@ -531,21 +787,46 @@ function startNewSession() {
   newSession();
 }
 
-// 点面板其他地方时收起会话下拉
+// 点面板其他地方时收起会话下拉 / 加号菜单 / 用量浮层
 function onDocPointerDown(event) {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest(".ap-sessions")) sessionsOpen.value = false;
+  if (!event.target.closest(".ap-plus-wrap") && !event.target.closest(".ap-plus-menu")) plusOpen.value = false;
+  if (!event.target.closest(".ap-usage") && !event.target.closest(".ap-usage-pop")) usageOpen.value = false;
 }
 
-// ---------------------------------------------------------------- 附件（图片）
-// 图片读成 data URL 随消息发送；配置了视觉模型时上游模型能直接看图
-const pendingImages = ref([]);
+// ---------------------------------------------------------------- 附件（图片 / 视频 / 音频）
+// 图片读成 data URL 随消息发送，配置了视觉模型时上游能直接看图；
+// 视频 / 音频先传到 ComfyUI 的 input 目录，消息里只留 {filename, subfolder, type} 引用
+// ——几十 MB 的 base64 塞进对话既撑爆请求体，模型也吃不下。
+// pendingFiles 在 useAgent 里（模块级），关面板不丢
 const dragging = ref(false);
 const fileEl = ref(null);
-const MAX_IMAGES = 4;
-const MAX_SIZE = 8 * 1024 * 1024; // 单张 8MB，超过压缩或拒绝
+const plusOpen = ref(false);
+const MAX_FILES = 6;
+const MAX_IMAGE = 8 * 1024 * 1024; // 单张图 8MB
+const MAX_MEDIA = 64 * 1024 * 1024; // 单个视频 / 音频 64MB
+// 粘贴多长的文本才折成卡片：8 行以上、或 1000 字以上。
+// 阈值太低会把「两句话分行写」也收走，太高又拦不住整段日志
+const TEXT_CARD_LINES = 8;
+const TEXT_CARD_CHARS = 1000;
+
+let attSeq = 0;
+function nextAttId() {
+  attSeq += 1;
+  return `att-${Date.now()}-${attSeq}`;
+}
+
+function kindOf(file) {
+  const type = file.type || "";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("audio/")) return "audio";
+  return "";
+}
 
 function pickFiles() {
+  plusOpen.value = false;
   fileEl.value?.click();
 }
 
@@ -555,10 +836,20 @@ function onFiles(event) {
 }
 
 function onPaste(event) {
-  const files = event.clipboardData?.files;
+  const data = event.clipboardData;
+  if (!data) return;
+  const files = data.files;
   if (files && files.length) {
     event.preventDefault();
     addFiles(files);
+    return;
+  }
+  // 纯文本：短的照常插进输入框，长文本（代码、日志、文章）收成一张卡片。
+  // 否则输入框被撑成一面墙，想补一句话还得先滚到底
+  const text = data.getData("text/plain") || "";
+  if (!text) return;
+  if (text.split("\n").length >= TEXT_CARD_LINES || text.length >= TEXT_CARD_CHARS) {
+    if (addPastedText(text)) event.preventDefault();
   }
 }
 
@@ -567,17 +858,108 @@ function onDrop(event) {
   addFiles(event.dataTransfer?.files);
 }
 
+function readDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
 function addFiles(fileList) {
   if (!fileList) return;
   for (const file of Array.from(fileList)) {
-    if (pendingImages.value.length >= MAX_IMAGES) break;
-    if (!file.type.startsWith("image/")) continue;
-    if (file.size > MAX_SIZE) continue;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") pendingImages.value.push(reader.result);
+    if (pendingFiles.value.length >= MAX_FILES) break;
+    const kind = kindOf(file);
+    if (!kind) continue;
+    if (kind === "image") {
+      if (file.size > MAX_IMAGE) continue;
+      const att = reactive({ id: nextAttId(), kind, name: file.name, url: "", dataUrl: "" });
+      pendingFiles.value.push(att);
+      readDataUrl(file)
+        .then((dataUrl) => {
+          att.dataUrl = dataUrl;
+          att.url = dataUrl;
+        })
+        .catch(() => removePending(att));
+      continue;
+    }
+    // 视频 / 音频：先落进 input 目录，成功之后再算「可发送」
+    if (file.size > MAX_MEDIA) continue;
+    const att = reactive({ id: nextAttId(), kind, name: file.name, url: "", pending: true, ref: null, error: "" });
+    pendingFiles.value.push(att);
+    uploadAttachment(file, att);
+  }
+}
+
+function removePending(att) {
+  const i = pendingFiles.value.indexOf(att);
+  if (i >= 0) pendingFiles.value.splice(i, 1);
+}
+
+// 粘贴的长文本折成一张卡片：正文原样留在 att.text 里，发送时拼进请求正文。
+// 返回 false 表示没折（附件已满 / 空文本），此时让浏览器照常粘进输入框
+function addPastedText(raw) {
+  if (pendingFiles.value.length >= MAX_FILES) return false;
+  const body = raw.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+  if (!body.trim()) return false;
+  let name = "粘贴文本.txt";
+  let n = 1;
+  while (pendingFiles.value.some((f) => f.name === name)) {
+    n += 1;
+    name = `粘贴文本 ${n}.txt`;
+  }
+  pendingFiles.value.push(
+    reactive({
+      id: nextAttId(),
+      kind: "text",
+      name,
+      text: body,
+      lines: body.split("\n").length,
+      size: new Blob([body]).size,
+    })
+  );
+  return true;
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// 文本卡片第二行：TXT · 128 行 · 15.6 KB
+// 刷新后读回来的卡片只有正文没有 lines / size，这里按正文兜底算一遍
+function textMeta(f) {
+  const body = typeof f.text === "string" ? f.text : "";
+  const lines = Number(f.lines) || (body ? body.split("\n").length : 0);
+  const size = Number(f.size) || (body ? new Blob([body]).size : 0);
+  return `TXT · ${lines} 行 · ${fmtBytes(size)}`;
+}
+
+async function uploadAttachment(file, att) {
+  try {
+    const dataUrl = await readDataUrl(file);
+    const res = await fetch("/infinite_canvas/api/media/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: dataUrl, name: file.name }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.filename) throw new Error(data?.error || `上传失败（${res.status}）`);
+    att.ref = {
+      filename: data.filename,
+      subfolder: data.subfolder || "",
+      type: data.type || "input",
     };
-    reader.readAsDataURL(file);
+    att.url = `/view?${new URLSearchParams(att.ref).toString()}`;
+    att.error = "";
+  } catch (err) {
+    att.error = err.message || "上传失败";
+  } finally {
+    att.pending = false;
   }
 }
 
@@ -596,6 +978,40 @@ const cfg = reactive({
 });
 const cfgMsg = ref("");
 let cfgSaving = false;
+
+// ---------------------------------------------------------------- 上下文用量
+// 后端每轮请求前推一次 { prompt, limit, parts }；还没跑过任何一轮时按配置里的
+// 上限先显示 0，不至于空着
+const usageOpen = ref(false);
+const usagePrompt = computed(() => usage.value?.prompt || 0);
+const usageLimit = computed(() => usage.value?.limit || (Number(cfg.contextTokens) || 128) * 1024);
+const usageParts = computed(() => usage.value?.parts || { system: 0, tools: 0, messages: 0 });
+const usagePercent = computed(() => {
+  const limit = usageLimit.value || 1;
+  return Math.round((usagePrompt.value / limit) * 1000) / 10;
+});
+
+// 图例和分段条都按「占上下文上限」算：三段加起来正好等于顶部那个百分比，
+// 条上剩下的灰色轨道就是还没用到的额度。
+// （以前是按「占已用量」算的，三段必然铺满整条，看不出还剩多少）
+function usageShare(value) {
+  const limit = usageLimit.value || 1;
+  return Math.round(((Number(value) || 0) / limit) * 1000) / 10;
+}
+
+function fmtTokens(n) {
+  const value = Number(n) || 0;
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)}M`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}K`;
+  return String(value);
+}
+
+// 还没跑过任何一轮时显示「—」而不是 0：0 会让人以为这轮没算
+const usageLabel = computed(() =>
+  usage.value
+    ? `${fmtTokens(usagePrompt.value)} / ${fmtTokens(usageLimit.value)}`
+    : `— / ${fmtTokens(usageLimit.value)}`
+);
 
 // API Key 输入框的显示 / 隐藏。框里平时是后端回传的密文（enc:v1:…），
 // 默认当密码框用圆点遮住，点眼睛才看得见
@@ -677,10 +1093,40 @@ function onKeydown(event) {
   send();
 }
 
+// 视频 / 音频模型吃不下，但得让它知道有这些东西：拼一行说明进请求正文。
+// 粘贴的长文本反过来——模型必须看到全文，只报个文件名等于没给。
+// 只影响发给模型的 content，气泡里显示的仍然是用户原话
+function withFileNote(msg) {
+  const files = msg.files || [];
+  if (!files.length) return msg.text;
+  const notes = [];
+  const texts = [];
+  for (const f of files) {
+    if (f.kind === "text") {
+      texts.push(`--- ${f.name} ---\n${f.text || ""}`);
+    } else {
+      notes.push(`${f.name}（${f.kind === "video" ? "视频" : "音频"}，已上传到 input 目录）`);
+    }
+  }
+  const parts = [];
+  if (msg.text) parts.push(msg.text);
+  if (texts.length) parts.push(texts.join("\n\n"));
+  if (notes.length) parts.push(`[附件：${notes.join("、")}]`);
+  return parts.join("\n\n");
+}
+
 async function send() {
   const text = draft.value.trim();
-  const images = pendingImages.value.slice();
-  if ((!text && !images.length) || streaming.value) return;
+  // 只发「已经就绪」的附件：图片要有 data URL，视频 / 音频要已经传进 input 目录，
+  // 粘贴的文本卡片本身就是正文，不需要上传
+  const attachments = pendingFiles.value.filter((f) =>
+    f.kind === "image"
+      ? !!f.dataUrl
+      : f.kind === "text"
+        ? !!f.text
+        : !!f.ref && !f.error
+  );
+  if ((!text && !attachments.length) || streaming.value) return;
   // 发问前先强制上报一次画布：不等 2 秒防抖，避免后端拿着旧快照回答
   // 「画布是空的」这类和眼前不一致的话
   try {
@@ -689,10 +1135,19 @@ async function send() {
     /* 上报失败不影响提问 */
   }
   const userMsg = { role: "user", text };
+  const images = attachments.filter((f) => f.kind === "image").map((f) => f.dataUrl);
+  const files = attachments
+    .filter((f) => f.kind !== "image")
+    .map((f) =>
+      f.kind === "text"
+        ? { name: f.name, kind: "text", size: f.size, lines: f.lines, text: f.text }
+        : { name: f.name, kind: f.kind, ref: f.ref }
+    );
   if (images.length) userMsg.images = images;
+  if (files.length) userMsg.files = files;
   messages.value.push(userMsg);
   draft.value = "";
-  pendingImages.value = [];
+  pendingFiles.value = [];
   // 占位的助手消息：流式过程中逐段追加 text
   const reply = reactive({
     role: "assistant",
@@ -722,8 +1177,8 @@ async function send() {
         // 画布 id：后端按画布取快照、按画布隔离挂起的工具
         canvas: graph.canvasIdOf?.() || "",
         messages: messages.value
-          .filter((m) => !m.error && (m.text || (m.images && m.images.length)))
-          .map((m) => ({ role: m.role, content: m.text, images: m.images })),
+          .filter((m) => !m.error && (m.text || (m.images && m.images.length) || (m.files && m.files.length)))
+          .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images })),
       }),
       signal: controller.signal,
     });
@@ -759,6 +1214,12 @@ async function send() {
             continue;
           }
           if (obj.error) throw new Error(obj.error);
+          // 上下文用量：只用上游实测值（后端每轮结束后推一次），估算不显示。
+          // 流式期间界面保持上一轮的数，不会先跳一个估的数字再改
+          if (obj.usage && obj.usage.real) {
+            usage.value = obj.usage;
+            rememberUsage(obj.usage);
+          }
           if (obj.reasoning) {
             reply.reasoning += obj.reasoning;
             nextTick(scrollToEnd);
@@ -1011,6 +1472,49 @@ function makeResult(payload) {
   };
 }
 
+// ---------------------------------------------------------------- 全屏预览
+// 和节点上「全屏预览」是同一个组件（PreviewPane）：滚轮缩放、放大后拖动、
+// 底部素材条切换都在里面，这里只负责开哪一张、点外面 / Esc 关掉
+const preview = ref(null); // { media: [...], index: n }
+
+function openPreview(res, index) {
+  const item = res?.items?.[index];
+  // 文本 / 未知类型没有能看的内容，不弹预览
+  if (!item || !["image", "video", "audio"].includes(item.kind)) return;
+  preview.value = { media: res.items, index };
+}
+
+function closePreview() {
+  preview.value = null;
+}
+
+// 换会话时把预览关掉：留着看的是上一个对话的图，容易误会
+watch(currentId, () => closePreview());
+
+// 拖产物到画布：载荷和资产库拖图完全一致（[{filename, subfolder, type}]），
+// 所以落空白处新建节点、落节点上追加素材都由画布那段代码接管
+function onItemDragStart(event, res, index) {
+  const ref = res?.refs?.[index];
+  if (!ref || !ref.filename || !event.dataTransfer) return;
+  event.dataTransfer.effectAllowed = "copy";
+  event.dataTransfer.setData("text/plain", ref.filename);
+  event.dataTransfer.setData(
+    FILE_ASSET_DRAG_TYPE,
+    JSON.stringify([
+      { filename: ref.filename, subfolder: ref.subfolder || "", type: ref.type || "output" },
+    ])
+  );
+  // 用格子本身当拖拽影子：默认的"网页链接"样式看不出拖的是哪张图
+  const cell = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  if (!cell) return;
+  const rect = cell.getBoundingClientRect();
+  event.dataTransfer.setDragImage(
+    cell,
+    Math.min(rect.width / 2, 56),
+    Math.min(rect.height / 2, 42)
+  );
+}
+
 // 把这次生成的产物摆到画布上：新开一个节点，素材直接用现成的 /view 引用
 function addResultToCanvas(res) {
   const items = graph.itemsFromRefs?.(res.refs || []);
@@ -1230,6 +1734,8 @@ function hasBubble(msg) {
     msg.streaming ||
     msg.reasoning ||
     displayText(msg) ||
+    (msg.images && msg.images.length) ||
+    (msg.files && msg.files.length) ||
     (msg.toolTrace && msg.toolTrace.length) ||
     (msg.pendingOps && msg.pendingOps.length)
   );
@@ -1399,7 +1905,9 @@ function fitFieldValue(field, value) {
 }
 
 function stopStream() {
-  controller?.abort();
+  // 必须用模块级的句柄：面板收起会卸载组件，再打开时本地的 controller 已经是 null，
+  // 只有 useAgent 里那份还指着真正在跑的请求
+  abortStream();
 }
 
 function scrollToEnd() {
@@ -1407,11 +1915,161 @@ function scrollToEnd() {
   if (el) el.scrollTop = el.scrollHeight;
 }
 
+// ---------------------------------------------------------------- 右侧轮次圆点
+// 每轮用户提问一颗点，长对话里用来定位 / 回跳。
+// 整条点摞在一条 10 颗高的窗口里上下滚：滚动时整条跟着走，而不是高亮一颗颗跳
+// （按页切会在翻页时「高亮突然从这头跳到那头」，看着很闹）
+const railEl = ref(null);
+const clipEl = ref(null);
+const stackEl = ref(null);
+const hoverTurn = ref(null);
+const activeTurn = ref(0);
+// 点摞往上滚了多少（px），以及窗口两端要不要淡出
+const stackOffset = ref(0);
+const fadeTop = ref(false);
+const fadeBottom = ref(false);
+// 气泡贴边时的对齐方式（-50 居中 / 0 顶对齐 / -100 底对齐），由悬停位置算出来
+const tipShift = ref(-50);
+
+// 悬停气泡里显示的原话：图片 / 附件先点名，再接正文
+function turnPreview(msg) {
+  const parts = [];
+  const imgs = (msg.images && msg.images.length) || 0;
+  if (imgs) parts.push(`[${imgs} 张图]`);
+  for (const f of msg.files || []) parts.push(`[${f.name}]`);
+  const text = (msg.text || "").trim();
+  if (text) parts.push(text);
+  return parts.join(" ");
+}
+
+const turns = computed(() => {
+  const list = [];
+  messages.value.forEach((m, i) => {
+    if (m.role !== "user") return;
+    const text = turnPreview(m);
+    if (!text) return;
+    list.push({ msgIndex: i, text });
+  });
+  return list;
+});
+
+// 让当前轮那颗尽量待在窗口中间：offset = 它到点摞顶部的距离 - 半个窗口。
+// 两头夹住（0 ～ 点摞高 - 窗口高），所以最顶 / 最底时点摞顶到窗口边就停住，
+// 不会滚出一片空白；对应那一端也就没有可淡的内容
+function layoutDots() {
+  const clip = clipEl.value;
+  const stack = stackEl.value;
+  if (!clip || !stack) return;
+  // 换会话时 activeTurn 可能还指着上一条对话的轮次，夹一下再用
+  const idx = Math.min(Math.max(activeTurn.value, 0), stack.children.length - 1);
+  const active = stack.children[idx];
+  if (!active) return;
+  // 量的是那条 10 颗高的窗口（不是整条导轨，导轨有整屏高，永远滚不动）
+  const winH = clip.clientHeight;
+  const max = Math.max(0, stack.scrollHeight - winH);
+  const center = active.offsetTop + active.offsetHeight / 2;
+  const off = Math.min(Math.max(center - winH / 2, 0), max);
+  stackOffset.value = off;
+  // 留半像素余量：滚动动画中途的中间态不要闪一下「两端都实心」
+  fadeTop.value = off > 0.5;
+  fadeBottom.value = off < max - 0.5;
+}
+
+const tipStyle = computed(() => {
+  if (!hoverTurn.value) return {};
+  return { top: `${hoverTurn.value.top}px`, transform: `translateY(${tipShift.value}%)` };
+});
+
+function showTurnTip(turn, event) {
+  const dot = event.currentTarget;
+  const rail = railEl.value;
+  if (!rail) return;
+  // 点摞带 transform，offsetTop 拿到的是没位移的位置，得用 rect 差算真实位置
+  const rect = dot.getBoundingClientRect();
+  const railRect = rail.getBoundingClientRect();
+  const center = rect.top - railRect.top + rect.height / 2;
+  const h = rail.clientHeight;
+  // 气泡最多三行（约 70px）：贴到两头时改成顶对齐 / 底对齐，别被面板裁掉
+  const TIP_H = 70;
+  tipShift.value = center - TIP_H / 2 < 0 ? 0 : center + TIP_H / 2 > h ? -100 : -50;
+  hoverTurn.value = { ...turn, top: center };
+}
+
+function jumpToTurn(turn) {
+  const body = bodyEl.value;
+  if (!body) return;
+  const el = body.querySelector(`[data-msg-i="${turn.msgIndex}"]`);
+  if (!el) return;
+  const top =
+    el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 8;
+  body.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+}
+
+// 当前停在哪一轮，滚动按帧节流。
+// 先判「滚到底了」——长对话滚到最底下时，最后一轮的消息顶早就落在屏幕中间，
+// 按「顶边以上最后一条」算是永远轮不到它，高亮会一直停在倒数第 5 颗
+let turnRaf = 0;
+function onBodyScroll() {
+  if (turnRaf) return;
+  turnRaf = requestAnimationFrame(() => {
+    turnRaf = 0;
+    const body = bodyEl.value;
+    if (!body || !turns.value.length) return;
+    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 12) {
+      activeTurn.value = turns.value.length - 1;
+      return;
+    }
+    const bodyTop = body.getBoundingClientRect().top;
+    let cur = 0;
+    turns.value.forEach((t, k) => {
+      const el = body.querySelector(`[data-msg-i="${t.msgIndex}"]`);
+      if (el && el.getBoundingClientRect().top - bodyTop <= 56) cur = k;
+    });
+    activeTurn.value = cur;
+  });
+}
+
+// 面板宽度 / 高度变了，窗口高度跟着变，点摞得重新夹一次
+let railObserver = null;
+function attachRailObserver() {
+  if (typeof ResizeObserver === "undefined") return;
+  if (!railObserver) railObserver = new ResizeObserver(() => layoutDots());
+  railObserver.disconnect();
+  if (clipEl.value) railObserver.observe(clipEl.value);
+}
+
+// 当前轮变了就重新滚一下点摞：有 transition，看着是整条平滑地滚过去
+watch(activeTurn, () => layoutDots());
+
+// 换会话 / 来新消息：圆点数量变了，把悬停气泡收掉并重新定位当前轮
+watch(
+  () => turns.value.length,
+  () => {
+    hoverTurn.value = null;
+    nextTick(() => {
+      attachRailObserver();
+      onBodyScroll();
+      layoutDots();
+    });
+  }
+);
+
 onMounted(() => {
   window.addEventListener("keydown", onEsc, true);
   document.addEventListener("pointerdown", onDocPointerDown);
+  nextTick(() => {
+    attachRailObserver();
+    layoutDots();
+  });
   loadConfig();
   loadSessions().then(() => {
+    // 内存里已经有对话就别再回拉：面板收起是卸载组件，重开时如果无脑 switchSession，
+    // 它会 abort 掉进行中的请求、再用服务端历史盖掉内存里的实时消息（服务端这时还没存
+    // 这一轮）。只有「刷新后第一次打开」（messages 为空）才需要从服务端恢复
+    if (messages.value.length) {
+      nextTick(scrollToEnd);
+      return;
+    }
     // 刷新后接着上次会话：loadSessions 已经把 currentId 填好了，这里必须强制拉一次消息，
     // 否则 switchSession 会认为「就是当前会话」直接返回，面板永远是空的
     if (currentId.value) switchSession(currentId.value, true);
@@ -1422,10 +2080,29 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEsc, true);
   document.removeEventListener("pointerdown", onDocPointerDown);
+  if (railObserver) railObserver.disconnect();
 });
 
 function onEsc(event) {
-  if (event.key === "Escape") emit("close");
+  if (event.key !== "Escape") return;
+  // 预览开着时 Esc 只关预览，别顺手把整个面板也关了
+  if (preview.value) {
+    event.stopPropagation();
+    closePreview();
+    return;
+  }
+  // 浮层同理：先收浮层，再按一次才关面板
+  if (usageOpen.value) {
+    event.stopPropagation();
+    usageOpen.value = false;
+    return;
+  }
+  if (plusOpen.value) {
+    event.stopPropagation();
+    plusOpen.value = false;
+    return;
+  }
+  emit("close");
 }
 </script>
 
@@ -1440,8 +2117,11 @@ function onEsc(event) {
   z-index: 7;
   display: flex;
   flex-direction: column;
-  /* 宽度按截图比例约视口 27%，上限 520px；窄屏时保底 320px */
-  width: clamp(320px, 27vw, 520px);
+  /* 宽度按截图比例约视口 27%，上限 520px。
+     下限给到 380px：320px 时气泡里一行只放得下十来个字，配置行的输入框也挤得没法看 */
+  width: clamp(380px, 27vw, 520px);
+  /* 窗口再窄（手机 / 半屏）就按视口让位，别顶出画布右侧 */
+  max-width: calc(100vw - 24px);
   border: 1px solid var(--c-line);
   border-radius: 14px;
   background: color-mix(in srgb, var(--c-surface) 96%, transparent);
@@ -2019,13 +2699,176 @@ function onEsc(event) {
   opacity: 0;
 }
 
+/* 消息区 + 右侧圆点的定位容器：圆点不能放进滚动区，
+   否则会跟着消息一起滚走 */
+.ap-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 .ap-body {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 右侧轮次圆点：一列小点，宽度只占消息区的内边距（12px），不压住气泡。
+   居中排布 + 固定间距：点之间不是「按消息真实高度」排的，拉满整列反而像刻度尺，
+   两轮对话时一头一尾也看着别扭 */
+.ap-dots {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 导轨本身别挡鼠标，只有那摞点接管事件 */
+  pointer-events: none;
+}
+
+/* 一条 10 颗高的窗口：点摞在这里面上下滚，超出的裁掉。
+   两端用 mask 淡出，表示上面 / 下面还有轮次；
+   滚到头时点摞会贴住窗口边，对应那一端没有可淡的内容（另外也把 mask 关掉，
+   免得最靠边那颗被啃掉一半） */
+.ap-dot-clip {
+  position: relative;
+  width: 12px;
+  height: calc(10 * 21px - 9px); /* 10 颗 × (12 + 9) - 一个间距 */
+  max-height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  --dot-fade: 44px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--dot-fade),
+    #000 calc(100% - var(--dot-fade)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--dot-fade),
+    #000 calc(100% - var(--dot-fade)),
+    transparent 100%
+  );
+}
+
+/* 已经在最顶 / 最底：对应那一端不淡，最靠边那颗保持实心 */
+.ap-dot-clip.no-fade-top {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - var(--dot-fade)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - var(--dot-fade)),
+    transparent 100%
+  );
+}
+
+.ap-dot-clip.no-fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--dot-fade),
+    #000 100%
+  );
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--dot-fade), #000 100%);
+}
+
+/* 头尾都在一屏里：不用淡 */
+.ap-dot-clip.no-fade-top.no-fade-bottom {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* 整条点摞：位置由 --stack-y 决定，带过渡，滚起来是整条滑过去而不是逐颗跳 */
+.ap-dot-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  transform: translateY(var(--stack-y, 0px));
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
+  pointer-events: auto;
+}
+
+.ap-dot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* 主题色但压得很淡：一排实心点太抢眼，这排只是定位用的辅助元素 */
+.ap-dot-i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--c-accent) 42%, transparent);
+  transition: transform 0.15s, background 0.15s;
+}
+
+.ap-dot:hover .ap-dot-i,
+.ap-dot.is-active .ap-dot-i {
+  background: color-mix(in srgb, var(--c-accent) 85%, transparent);
+  transform: scale(1.35);
+}
+
+/* 悬停时贴圆点左侧弹出的原话：最多三行，超出省略 */
+.ap-dot-tip {
+  position: absolute;
+  right: calc(100% + 6px);
+  width: max-content;
+  max-width: 210px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--c-line-strong);
+  background: var(--c-surface-3);
+  color: var(--c-text);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  box-shadow: 0 6px 16px var(--c-shadow);
+  pointer-events: none;
+}
+
+/* transform 是内联的对齐偏移，动画只做透明度，避免两边打架 */
+.ap-dot-tip-enter-active,
+.ap-dot-tip-leave-active {
+  transition: opacity 0.12s ease;
+}
+
+.ap-dot-tip-enter-from,
+.ap-dot-tip-leave-to {
+  opacity: 0;
 }
 
 .ap-empty {
@@ -2078,9 +2921,11 @@ function onEsc(event) {
   box-sizing: border-box;
 }
 
+/* 用户消息：中性灰底，不套主题色——黄色底上正文发灰、附件卡片和底色糊成一片，
+   主题色留给按钮和强调元素，对话本身保持安静 */
 .ap-msg.is-user .ap-bubble {
-  background: var(--c-accent-weak);
-  border: 1px solid color-mix(in srgb, var(--c-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--c-text) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-text) 10%, transparent);
 }
 
 /* 出错的消息：红色调，提示可重试 */
@@ -2182,12 +3027,48 @@ function onEsc(event) {
   gap: 6px;
 }
 
+/* 多图：统一 4:3 裁切。不同比例混在一起时，不裁就没法对齐格子，
+   竖图旁边会空出一大块；单张仍然按原始比例显示，不牺牲构图 */
 .ap-gen-grid.is-multi {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.ap-gen-grid.is-multi .ap-gen-item.is-image,
+.ap-gen-grid.is-multi .ap-gen-item.is-video {
+  aspect-ratio: 4 / 3;
+}
+
+.ap-gen-grid.is-multi .ap-gen-item.is-image img,
+.ap-gen-grid.is-multi .ap-gen-item.is-video video {
+  height: 100%;
+  /* 多图模式下取消单图的 360px 封顶：格子已经是固定比例了 */
+  max-height: none;
+  object-fit: cover;
+}
+
+/* 音频 / 其它文件在 4:3 的格子里会被拉长，让它们按自身高度贴顶 */
+.ap-gen-grid.is-multi .ap-gen-item.is-audio {
+  align-self: start;
+}
+
 .ap-gen-grid.is-single {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* 单图：按原始比例显示，框跟着图收缩并居中。
+   不留 max-height + contain 那种左右灰边 —— 一张 9:16 的竖图应该就是窄窄一条，
+   而不是塞进一个 4:3 的框里两边填空 */
+.ap-gen-grid.is-single .ap-gen-item.is-image {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.ap-gen-grid.is-single .ap-gen-item.is-image img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 360px;
 }
 
 .ap-gen-item {
@@ -2195,6 +3076,53 @@ function onEsc(event) {
   border-radius: 8px;
   overflow: hidden;
   background: color-mix(in srgb, var(--c-text) 6%, transparent);
+  /* 点一下全屏预览，拖出去也能放到画布上 */
+  cursor: zoom-in;
+}
+
+.ap-gen-item:active {
+  cursor: grabbing;
+}
+
+/* 全屏预览：和节点上那套完全一致（滚轮缩放 / 放大后拖动 / 底部素材条），
+   只是外框由面板自己提供，盖在对话面板之上 */
+.ap-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 2600;
+  display: flex;
+  padding: 24px;
+  background: var(--c-surface);
+}
+
+.ap-preview :deep(.preview-stage) {
+  flex: 1;
+  min-width: 0;
+  border-radius: 0;
+}
+
+/* 退出按钮：位置和样式照抄节点的 .preview-exit，用户不用重新找 */
+.ap-preview-exit {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--c-surface) 86%, transparent);
+  color: var(--c-text);
+  cursor: pointer;
+}
+
+.ap-preview-exit:hover {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
 }
 
 .ap-gen-item img,
@@ -2305,6 +3233,75 @@ function onEsc(event) {
   display: block;
 }
 
+/* 粘贴的长文本：不是缩略图，是一张「文件卡」——图标 + 文件名 + 行数体积。
+   覆盖掉方格的固定尺寸和 overflow，否则第二行会被裁掉 */
+.ap-pending-item.is-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  padding: 7px 8px 7px 9px;
+  border-radius: 10px;
+  background: var(--c-surface-3);
+  overflow: visible;
+}
+
+.ap-file-ico {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--c-text) 8%, transparent);
+  color: var(--c-muted);
+}
+
+.ap-file-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ap-file-name {
+  max-width: 176px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--c-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-file-meta {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--c-muted);
+}
+
+.ap-file-del {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  opacity: 0.65;
+}
+
+.ap-file-del:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+}
+
 .ap-pending-del {
   position: absolute;
   top: 2px;
@@ -2345,7 +3342,120 @@ function onEsc(event) {
   display: block;
 }
 
-.ap-attach {
+/* 视频 / 音频附件：格子里放名字，图本身在 input 目录里 */
+.ap-pending-item video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ap-pending-kind {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: var(--c-surface-3);
+  color: var(--c-muted);
+  font-size: 11px;
+}
+
+.ap-pending-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 9px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 上传中：压一层遮罩 + 转圈，避免用户以为已经可以发了 */
+.ap-pending-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.ap-pending-loading::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: ap-spin 0.8s linear infinite;
+}
+
+@keyframes ap-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 气泡里的视频 / 音频附件：只列文件名 */
+.ap-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.ap-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c-text) 8%, transparent);
+  color: var(--c-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-file-chip svg {
+  flex: none;
+}
+
+/* 气泡里的文本卡片：和待发送区同一套视觉，尺寸收一点。
+   底色比气泡再抬 5%，边框用正文色的 14%——气泡改成中性灰之后，
+   原来那条 --c-line 细边在中灰底上几乎看不见 */
+.ap-file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 6px 9px 6px 8px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--c-text) 14%, transparent);
+  background: color-mix(in srgb, var(--c-text) 6%, transparent);
+}
+
+.ap-file-card .ap-file-name {
+  max-width: 200px;
+}
+
+/* 左下角的「+」：点开是加文件菜单。
+   菜单不挂在 wrap 上，而是浮到整个输入框上方——挂在 wrap 上会盖住输入框里的字 */
+/* 加号按钮的定位容器：菜单相对它浮在按钮正上方、向右展开 */
+.ap-plus-wrap {
+  position: relative;
+  flex: none;
+}
+
+/* 加文件：实底圆形按钮。透明背景在深色输入框里几乎看不见，
+   做成有填充的圆钮，和右边发送按钮同高 */
+.ap-plus {
   width: 28px;
   height: 28px;
   display: grid;
@@ -2353,26 +3463,89 @@ function onEsc(event) {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: transparent;
-  color: var(--c-muted);
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+  color: var(--c-text);
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
-.ap-attach:hover {
-  background: var(--c-hover);
+.ap-plus:hover,
+.ap-plus.is-on {
+  background: color-mix(in srgb, var(--c-text) 20%, transparent);
   color: var(--c-text);
 }
 
-/* 输入框外壳：发送按钮浮在右下角 */
+/* 菜单展开时「+」转 45° 变成「×」：同一颗按钮表达开 / 关 */
+.ap-plus.is-on {
+  transform: rotate(45deg);
+}
+
+.ap-plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 12;
+  min-width: 208px;
+  padding: 4px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 10px;
+  background: var(--c-surface);
+  box-shadow: 0 12px 30px var(--c-shadow);
+  /* 从按钮那一角长出来，和「+」转 45° 的动作同一个起点 */
+  transform-origin: left bottom;
+}
+
+/* 菜单进出：淡入 + 上浮 + 轻微放大，比单纯淡入更有"从按钮弹出"的感觉 */
+.ap-menu-enter-active,
+.ap-menu-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-menu-enter-from,
+.ap-menu-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+}
+
+.ap-plus-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ap-plus-item:hover {
+  background: var(--c-hover);
+}
+
+.ap-plus-item em {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-style: normal;
+  font-size: 10.5px;
+}
+
+/* 输入框外壳：左下角加文件，右下角用量 / 模型 / 发送 */
 .ap-field {
+  --ap-bar-h: 44px; /* 底栏高度：按钮 28px + 上下内边距 8px×2 */
   position: relative;
 }
 
 .ap-textarea {
+  display: block; /* 去掉行内元素底部那几像素基线间隙，底栏才能和边框对齐 */
   width: 100%;
   resize: none;
-  padding: 9px 11px 34px;
+  /* 下内边距留出整条底栏：滚到底时最后一行停在底栏上方，不会钻到按钮底下 */
+  padding: 9px 11px var(--ap-bar-h);
   border: 1px solid var(--c-line-strong);
   border-radius: 12px;
   background: var(--c-surface-3);
@@ -2392,13 +3565,241 @@ function onEsc(event) {
   border-color: var(--c-accent);
 }
 
+/* 底栏：浮在输入框底部，从下往上渐隐。
+   渐变不是为了好看——textarea 的下内边距只在「滚到最底」时保护最后一行，
+   停在中间位置时文字照样会经过底部这条带。实色底会把字硬生生盖掉，
+   渐变则让经过的文字自然淡出。和节点上提示词框（.panel-footer）同一套做法。
+   pointer-events: none 让渐变区不挡文字的选择与滚动，只有按钮接收事件 */
 .ap-field-bar {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 0 0 11px 11px;
+  background: linear-gradient(
+    to top,
+    var(--c-surface-3) 0%,
+    var(--c-surface-3) 54%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.ap-field-bar > * {
+  pointer-events: auto;
+}
+
+.ap-field-right {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+/* 用量条的定位容器：浮层相对它居中，才能贴着用量条正上方展开 */
+.ap-usage-wrap {
+  position: relative;
+  display: flex;
+}
+
+/* 上下文用量：一条细进度条 + 数字，点开看构成 */
+.ap-usage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-text) 7%, transparent);
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.ap-usage:hover {
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+  color: var(--c-text);
+}
+
+.ap-usage-bar {
+  width: 34px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c-text) 14%, transparent);
+  overflow: hidden;
+}
+
+.ap-usage-bar i {
+  display: block;
+  height: 100%;
+  background: var(--c-accent);
+  transition: width 0.2s;
+}
+
+.ap-usage-text {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 模型名：以后多套配置要切换，就从这里换成下拉 */
+.ap-model {
+  max-width: 116px;
+  padding: 3px 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.ap-model:hover {
+  border-color: var(--c-accent);
+  color: var(--c-text);
+}
+
+/* 用量浮层：贴着用量条正上方展开（left:50% 对准它的中点，再用负 margin 拉回半个宽度）。
+   宽度固定，所以负 margin 写死比 translateX 好——transform 留给进出动画 */
+.ap-usage-pop {
+  position: absolute;
+  left: 50%;
+  margin-left: -126px;
+  bottom: calc(100% + 8px);
+  z-index: 14;
+  width: 252px;
+  padding: 12px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 12px;
+  background: var(--c-surface);
+  box-shadow: 0 14px 34px var(--c-shadow);
+  /* 从底部中点长出来，视觉上和用量条连着 */
+  transform-origin: 50% 100%;
+}
+
+/* 弹出 / 收起：淡入 + 上浮一点点 + 轻微放大 */
+.ap-pop-enter-active,
+.ap-pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-pop-enter-from,
+.ap-pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+}
+
+.ap-usage-pop-title {
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+/* 大号百分比 + 具体用量同一行，百分比当主数字 */
+.ap-usage-pop-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.ap-usage-pop-pct {
+  color: var(--c-text);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-usage-pop-sub {
+  color: var(--c-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-usage-seg {
+  display: flex;
+  gap: 2px;
+  height: 7px;
+  margin: 11px 0 10px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--c-text) 10%, transparent);
+}
+
+.ap-usage-seg i,
+.ap-usage-legend i {
+  display: block;
+}
+
+.ap-usage-seg i {
+  height: 100%;
+  /* 占比很小时也留一丝可见宽度，不然整段直接消失 */
+  min-width: 2px;
+}
+
+/* 三段各用一个色相：系统提示词紫、工具定义绿、对话消息琥珀。
+   原来全是 accent 的三档深浅，挤在一起分不出来。
+   项目里没有多色板（只有 accent 黄 + 灰阶），所以这里直接给三个中明度色——
+   它们在 #14141a 和 #ffffff 两种底上都能读清，不用跟着主题换 */
+.ap-usage-pop {
+  --seg-system: #8b7cf6;
+  --seg-tools: #10b981;
+  --seg-messages: #f59e0b;
+}
+
+.ap-usage-seg .is-system,
+.ap-usage-legend .is-system {
+  background: var(--seg-system);
+}
+
+.ap-usage-seg .is-tools,
+.ap-usage-legend .is-tools {
+  background: var(--seg-tools);
+}
+
+.ap-usage-seg .is-messages,
+.ap-usage-legend .is-messages {
+  background: var(--seg-messages);
+}
+
+.ap-usage-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+.ap-usage-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ap-usage-legend i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.ap-usage-legend b {
+  margin-left: auto;
+  color: var(--c-text);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .ap-send {

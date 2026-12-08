@@ -9,6 +9,49 @@ export const currentId = ref(""); // 当前会话 id，空串表示还没建
 export const messages = ref([]); // 当前会话的消息 [{role, text, images?, error?, results?}]
 export const streaming = ref(false);
 export const loaded = ref(false);
+// 输入区状态也放模块级：面板是 v-if 挂载的，收起再打开组件会重建，
+// 放在组件里的话「打字打到一半收一下面板」草稿和待发附件就没了。
+// 草稿属于当前这条对话，所以切换 / 新建会话时清空（clearComposer）。
+export const draft = ref("");
+// 待发送附件：[{ id, kind: image|video|audio|text, name, url, dataUrl?, ref?, text?, size?, lines? }]
+// 图片走 data URL（随消息发给视觉模型）；视频 / 音频先传到 ComfyUI 的 input 目录，
+// 消息里只留 {filename, subfolder, type} 引用，避免把几十 MB 的 base64 塞进对话；
+// text 是粘贴进来的长文本，正文随消息发出去，刷新后靠会话里存的那份还原
+export const pendingFiles = ref([]);
+// 最近一次请求的上下文用量（后端每轮推一次）：{ prompt, limit, parts: {system, tools, messages} }
+export const usage = ref(null);
+
+// 用量按会话缓存到 localStorage：刷新页面内存状态就没了，不读回来的话
+// 输入框那一行会从 4.6K 变成 0——看着像「刚才那轮没算」，其实是没存
+const USAGE_KEY = "infinite_canvas.agent.usage.";
+
+export function rememberUsage(value) {
+  const id = currentId.value;
+  if (!id || !value) return;
+  try {
+    localStorage.setItem(USAGE_KEY + id, JSON.stringify(value));
+  } catch {
+    /* 隐私模式 / 配额满：不影响本次会话内的显示 */
+  }
+}
+
+export function restoreUsage(id) {
+  if (!id) {
+    usage.value = null;
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(USAGE_KEY + id);
+    usage.value = raw ? JSON.parse(raw) : null;
+  } catch {
+    usage.value = null;
+  }
+}
+
+export function clearComposer() {
+  draft.value = "";
+  pendingFiles.value = [];
+}
 // 当前会话的历史是否已经真的从后端读回来了。
 // 刷新后如果读取失败，这个标记停在 false，此时**绝不允许落盘**：
 // 否则会把只有几条新消息的列表整份覆盖上去，把服务端的旧对话冲掉。
@@ -127,6 +170,11 @@ export async function switchSession(id, force = false) {
   abortStream();
   streaming.value = false;
   currentId.value = id;
+  // 每条会话各自缓存一份用量：切回来 / 刷新后接着显示上次的数
+  restoreUsage(id);
+  // 草稿属于「正在说的这条对话」：换到别的会话就清掉，
+  // 否则下次打开面板会在另一条对话的输入框里看到上一条的草稿
+  clearComposer();
   // 主动切到某条具体会话，就不再是「新建的空对话」状态
   if (id) setFresh(false);
   if (!id) {
@@ -148,6 +196,8 @@ export async function switchSession(id, force = false) {
       };
       // 生成产物只存了 refs，这里重新拼出 /view 地址
       if (m.results && m.results.length) msg.results = resultsFromRefs(m.results);
+      // 附件只存了引用 / 正文，原样带回来（缩略图 / 文件名 / 行数体积都靠它渲染）
+      if (m.files && m.files.length) msg.files = m.files;
       return msg;
     });
     messagesLoaded.value = true;
@@ -167,6 +217,8 @@ export function newSession() {
   streaming.value = false;
   currentId.value = "";
   messages.value = [];
+  usage.value = null;
+  clearComposer();
   // 新会话本来就是空的，落盘覆盖是正常行为
   messagesLoaded.value = true;
   // 打上标记：接下来 loadSessions（关面板重开 / 刷新）不许自动选中旧会话
@@ -183,6 +235,11 @@ export async function removeSession(id) {
     /* 删不掉也照删本地 */
   }
   sessions.value = sessions.value.filter((s) => s.id !== id);
+  try {
+    localStorage.removeItem(USAGE_KEY + id);
+  } catch {
+    /* 删不掉缓存不影响删除本身 */
+  }
   if (currentId.value === id) {
     // 先清空再切：switchSession 里「id 与当前相同就返回」的判断会让删除后
     // 停在已删会话的消息上，看着像删不掉
@@ -208,9 +265,34 @@ export async function flushMessages() {
   const body = {
     messages: messages.value
       // 只有生成产物、正文为空的消息也要存：否则刷新一下图就没了
-      .filter((m) => m.text || (m.images && m.images.length) || (m.results && m.results.length))
+      .filter(
+        (m) =>
+          m.text ||
+          (m.images && m.images.length) ||
+          (m.files && m.files.length) ||
+          (m.results && m.results.length)
+      )
       .map((m) => {
         const item = { role: m.role, text: m.text, images: m.images, error: m.error };
+        // 附件落盘：视频 / 音频只存引用（文件名 + kind + {filename, subfolder, type}）；
+        // 粘贴的长文本没有文件实体，正文得一起存，否则刷新后卡片还在、内容丢了
+        if (m.files && m.files.length) {
+          item.files = m.files.map((f) =>
+            f.kind === "text"
+              ? {
+                  name: f.name || "",
+                  kind: "text",
+                  size: Number(f.size) || 0,
+                  lines: Number(f.lines) || 0,
+                  text: f.text || "",
+                }
+              : {
+                  name: f.name || "",
+                  kind: f.kind || "",
+                  ref: f.ref || null,
+                }
+          );
+        }
         if (m.results && m.results.length) {
           // 只存 refs：url / thumbUrl 是运行时字段，刷新后按 refs 重建
           item.results = m.results.map((res) => ({
@@ -229,6 +311,8 @@ export async function flushMessages() {
       const res = await fetch("/infinite_canvas/api/agent/sessions", { method: "POST" });
       id = (await res.json()).id;
       currentId.value = id;
+      // 流式期间 currentId 还是空的，用量没处存；会话一建出来就补上
+      rememberUsage(usage.value);
       // 新会话已经在服务端建好了，不再是「空对话」状态
       setFresh(false);
     }
@@ -246,5 +330,6 @@ export async function flushMessages() {
 export function clearMessages() {
   abortStream();
   messages.value = [];
+  clearComposer();
   flushMessages();
 }

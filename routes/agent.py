@@ -115,6 +115,47 @@ async def save_session(request):
         images = item.get("images")
         if isinstance(images, list):
             entry["images"] = [str(url)[:2_000_000] for url in images[:8] if isinstance(url, str)]
+        # 视频 / 音频附件只存引用：文件本体在 ComfyUI 的 input 目录里，这里留个指针
+        files = item.get("files")
+        if isinstance(files, list):
+            kept = []
+            for f in files[:8]:
+                if not isinstance(f, dict):
+                    continue
+                kind = str(f.get("kind") or "")[:20]
+                # 粘贴进来的长文本没有文件实体，正文直接存在这里，
+                # 否则刷新一次卡片还在、内容没了
+                if kind == "text":
+                    text = f.get("text")
+                    if not isinstance(text, str) or not text:
+                        continue
+                    kept.append(
+                        {
+                            "name": str(f.get("name") or "粘贴文本.txt")[:200],
+                            "kind": "text",
+                            "size": int(f.get("size") or len(text.encode("utf-8"))),
+                            "text": text[:400_000],
+                        }
+                    )
+                    continue
+                ref = f.get("ref") if isinstance(f.get("ref"), dict) else {}
+                filename = str(ref.get("filename") or "")[:200]
+                # 没有文件名的（上传失败 / 老数据）不落盘，免得历史里留一个空壳
+                if not filename:
+                    continue
+                kept.append(
+                    {
+                        "name": str(f.get("name") or filename)[:200],
+                        "kind": kind,
+                        "ref": {
+                            "filename": filename,
+                            "subfolder": str(ref.get("subfolder") or "")[:200],
+                            "type": str(ref.get("type") or "input")[:20],
+                        },
+                    }
+                )
+            if kept:
+                entry["files"] = kept
         if item.get("error"):
             entry["error"] = True
         # 生成产物：只有引用，不存图本身
@@ -429,6 +470,93 @@ def _estimate_tokens(text):
     return cjk + (len(text) - cjk + 3) // 4
 
 
+# 工具 schema 的 token 数固定不变，算一次缓存住（每轮都要推用量，别每轮都 dumps）
+_TOOL_TOKENS = None
+
+
+def _tool_tokens():
+    global _TOOL_TOKENS
+    if _TOOL_TOKENS is None:
+        try:
+            raw = json.dumps(_agent_tools.tool_specs(), ensure_ascii=False)
+        except Exception:
+            raw = ""
+        _TOOL_TOKENS = _estimate_tokens(raw)
+    return _TOOL_TOKENS
+
+
+# 上游不支持 stream_options 的（400 报 unknown field）记在这里，之后不再带这个参数。
+# 键是 base_url，一个进程里试一次就够
+_NO_STREAM_USAGE = set()
+
+
+def _real_usage_payload(estimate, real):
+    """把上游返回的真实 usage 合进估算结果。
+
+    prompt_tokens 是上游自己数出来的，比 _estimate_tokens 准得多；但只有总数、
+    没有「系统 / 工具 / 消息」的拆分，所以拆分仍按估算的比例缩放过去。
+    """
+    try:
+        prompt = int((real or {}).get("prompt_tokens") or 0)
+    except (TypeError, ValueError):
+        prompt = 0
+    if prompt <= 0:
+        return {}
+    parts = estimate.get("parts") or {}
+    total = estimate.get("prompt") or 0
+    scale = (prompt / total) if total else 0
+    out = {
+        "prompt": prompt,
+        "parts": {k: int(round(v * scale)) for k, v in parts.items()} if scale else parts,
+        "real": True,
+    }
+    # 上限跟着真实值一起发：前端不再收到估算帧，这里不给的话它只能退回本地配置
+    if estimate.get("limit"):
+        out["limit"] = estimate["limit"]
+    try:
+        completion = int((real or {}).get("completion_tokens") or 0)
+    except (TypeError, ValueError):
+        completion = 0
+    if completion:
+        out["completion"] = completion
+    return out
+
+
+def _usage_payload(messages, cfg):
+    """本次请求的上下文用量估算。
+
+    不直接展示：上游只回 prompt_tokens 总数、不给拆分，所以拿它当基准，
+    由 _real_usage_payload 把「系统 / 工具 / 消息」按比例缩放到真实总数上。
+    """
+    system = ""
+    rest = messages
+    if messages and messages[0].get("role") == "system":
+        system = messages[0].get("content") or ""
+        rest = messages[1:]
+    system_tokens = _estimate_tokens(system) if isinstance(system, str) else 0
+    history_tokens = 0
+    for item in rest:
+        content = item.get("content")
+        if isinstance(content, str):
+            history_tokens += _estimate_tokens(content)
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    history_tokens += _estimate_tokens(str(part.get("text") or ""))
+                elif part.get("type") == "image_url":
+                    # 每张图按 DashScope 常见折算记 1200 token（和裁剪时同一口径）
+                    history_tokens += 1200
+    tools_tokens = _tool_tokens()
+    limit = int(cfg.get("context_tokens") or 128) * 1024
+    return {
+        "prompt": system_tokens + tools_tokens + history_tokens,
+        "limit": limit,
+        "parts": {"system": system_tokens, "tools": tools_tokens, "messages": history_tokens},
+    }
+
+
 # 部分上游把思考内容混在 content 里，用 <think>…</think> 包裹（llama.cpp、部分 qwen 部署）
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
@@ -550,16 +678,42 @@ async def _await_tool_result(command_id):
         raise
 
 
+def _attach_snapshot(messages, canvas_ctx):
+    """把画布快照挂到本轮提问的前面。
+
+    为什么不在 system 里：system + 工具 schema 是每次请求的公共前缀，服务商的
+    前缀缓存（KV cache）全靠它命中。快照每轮都在变，拼进 system 就等于从第一个
+    token 起就分叉，整场对话的缓存全废——长对话下既费钱又拖首字。
+    为什么不单独插一条 user：会和真正的提问连成两条 user，部分服务商不接受
+    角色不交替。挂在本轮提问正文前最稳：角色不变，历史部分逐字不变。
+    """
+    if not canvas_ctx:
+        return
+    block = (
+        "以下是画布快照（前端在你回答之前刚刚上报，以此为准；"
+        "回答「画布上有哪些节点」时不要凭上一轮的记忆推断，"
+        "只有需要参数细节或素材时才调用工具）：\n" + canvas_ctx
+    )
+    last = messages[-1] if messages else None
+    # 正常情况：最后一条就是本轮提问
+    if last and last.get("role") == "user":
+        content = last.get("content")
+        if isinstance(content, list):
+            # 视觉消息：正文是 [{type:text}, {type:image_url}…]，插在最前面
+            last["content"] = [{"type": "text", "text": block}] + content
+        else:
+            last["content"] = block + "\n\n" + str(content or "")
+        return
+    # 本轮没有 user 消息（只有附件且没开视觉）：补一条，别让快照丢掉
+    messages.append({"role": "user", "content": block})
+
+
 def _build_messages(raw_messages, cfg, use_vision, canvas_id=None):
     """把前端消息列表转成上游格式，并按轮数 / token 预算装填"""
+    # system 必须逐字不变：它是前缀缓存的第一段，任何变动都会让缓存失效。
+    # 画布快照这种每轮都变的内容一律不进 system，见 _attach_snapshot
     system = _AGENT_SYSTEM_PROMPT
     canvas_ctx = _canvas_context(canvas_id)
-    if canvas_ctx:
-        system += (
-            "\n\n以下是用户发这句话之前、前端刚刚上报的画布快照。"
-            "回答「画布上有哪些节点」时直接以此为准，不要凭上一轮的记忆推断；"
-            "只有需要参数细节或素材时才调用工具。\n\n" + canvas_ctx
-        )
     messages = [{"role": "system", "content": system}]
     turns = int(cfg.get("context_turns", 10))
     history = []
@@ -594,7 +748,8 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None):
     budget = int(cfg.get("context_tokens", 128)) * 1024
     # 给回复预留的额度：按输出上限的 1/4 估，至少 1K
     budget -= max(min(int(cfg.get("context_tokens", 128)) * 256, 16384), 1024)
-    used = _estimate_tokens(system)
+    # 快照虽然不参与裁剪，但要占预算：不扣掉的话最后拼上去会顶破窗口
+    used = _estimate_tokens(system) + _estimate_tokens(canvas_ctx)
     kept = []
     for item in reversed(history):
         content = item["content"]
@@ -610,6 +765,7 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None):
         used += cost
         kept.append(item)
     messages.extend(reversed(kept))
+    _attach_snapshot(messages, canvas_ctx)
     return messages
 
 
@@ -688,6 +844,13 @@ async def agent_chat(request):
                 body = {"model": model, "messages": messages, "stream": True}
                 body["tools"] = _agent_tools.tool_specs()
                 body["tool_choice"] = "auto"
+                # 上下文用量只报上游实测值，不推估算：估的数看着像真的，反而误导。
+                # estimate 仍然算，但只用来把「系统 / 工具 / 消息」的拆分按比例
+                # 缩放到上游给的真实总数上（上游只回总数，不给拆分）
+                estimate = _usage_payload(messages, cfg)
+                # 让上游在流末尾多给一帧 usage（真实 prompt_tokens）
+                if base_url not in _NO_STREAM_USAGE:
+                    body["stream_options"] = {"include_usage": True}
                 if cfg.get("thinking"):
                     body["enable_thinking"] = True
                     body["incremental_output"] = True
@@ -699,11 +862,23 @@ async def agent_chat(request):
                 # 自己刚说过什么，会把同一句话换个说法再讲一遍（表现为回答重复）
                 round_text = []
                 finish_reason = None
+                real_usage = None
                 async with session.post(
                     f"{base_url}/chat/completions",
                     json=body,
                     headers={"Authorization": f"Bearer {api_key}"},
                 ) as upstream:
+                    if upstream.status == 400 and "stream_options" in body:
+                        # 有的服务不认 stream_options。先看一眼是不是这个原因，
+                        # 是的话摘掉它重来这一轮（只丢一次轮次，不影响对话）
+                        detail = (await upstream.text())[:300]
+                        low = detail.lower()
+                        if "stream_options" in low or "unknown" in low or "unrecognized" in low:
+                            _NO_STREAM_USAGE.add(base_url)
+                            continue
+                        await resp.write(sse({"error": f"上游服务返回 400: {detail}"}))
+                        await resp.write_eof()
+                        return resp
                     if upstream.status != 200:
                         err_body = (await upstream.text())[:300]
                         # 正常对话不打日志（一次问答能刷好几行），只在出错时留一条线索
@@ -725,6 +900,9 @@ async def agent_chat(request):
                             chunk = json.loads(data)
                         except Exception:
                             continue
+                        # 流末尾那一帧通常只有 usage、没有 choices
+                        if isinstance(chunk.get("usage"), dict):
+                            real_usage = chunk["usage"]
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
@@ -753,6 +931,12 @@ async def agent_chat(request):
                                 slot["name"] = fn["name"]
                             if fn.get("arguments"):
                                 slot["arguments"] += fn["arguments"]
+
+                # 上游给了真实 usage：这是唯一会推给前端的用量帧（每轮结束一次）
+                if real_usage:
+                    merged = _real_usage_payload(estimate, real_usage)
+                    if merged:
+                        await resp.write(sse({"usage": merged}))
 
                 # 模型不再调工具：回答完毕，结束循环
                 if finish_reason != "tool_calls" or not tool_calls:
