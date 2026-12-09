@@ -1,5 +1,12 @@
 <template>
-  <section class="agent-panel" @click.stop @keydown.stop>
+  <section
+    class="agent-panel"
+    @click.stop
+    @keydown.stop
+    @dragover.prevent="onPanelDragOver"
+    @dragleave.prevent="onPanelDragLeave"
+    @drop.prevent="onDrop"
+  >
     <header class="ap-head">
       <div class="ap-title">
         <!-- 左上角是当前对话名，点一下弹出对话列表 -->
@@ -773,13 +780,7 @@
     </div>
 
     <!-- 输入区：左下角「+」加文件，右下角是上下文用量 / 模型 / 发送；支持拖拽与粘贴 -->
-    <footer
-      class="ap-input"
-      :class="{ 'is-drop': dragging }"
-      @dragover.prevent="dragging = true"
-      @dragleave.prevent="dragging = false"
-      @drop.prevent="onDrop"
-    >
+    <footer class="ap-input" :class="{ 'is-drop': dropActive }">
       <div v-if="pendingFiles.length" class="ap-pending">
         <div
           v-for="(att, i) in pendingFiles"
@@ -1262,7 +1263,7 @@ import { toast } from "../composables/useToast.js";
 import { openDialog } from "../stores/dialogs.js";
 // 拖产物进画布复用资产库那套私有类型：画布那边已经有「落空白处建节点 /
 // 落节点上追加素材」的分支，这里只管把引用塞进去，不重复实现投放逻辑
-import { FILE_ASSET_DRAG_TYPE } from "../composables/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE, propertyToInput } from "../composables/useLibrary.js";
 // 点开产物用节点上的预览面板，缩放、拖动、素材条都是用户已经熟悉的那套
 import PreviewPane from "./Node/editors/PreviewPane.vue";
 // 新建对话弹窗跟模型配置、画布管理用同一个浮窗，遮罩 / Esc 的行为一致
@@ -1423,6 +1424,12 @@ const MAX_MEDIA = 64 * 1024 * 1024; // 单个视频 / 音频 64MB
 // 阈值太低会把「两句话分行写」也收走，太高又拦不住整段日志
 const TEXT_CARD_LINES = 18;
 const TEXT_CARD_CHARS = 2000;
+// 节点媒体条拖出来的私有类型；和 App.vue、Node/index.vue 保持同一个字符串
+const NODE_MEDIA_DRAG_TYPE = "application/x-infinite-canvas-asset";
+
+// 修饰键拖素材（画布手势）落在面板上时也会点亮输入区：
+// 那条路径不走 HTML5 拖放，拿不到 dragover，只能看 useGraph 的状态
+const dropActive = computed(() => dragging.value || !!graph?.mediaDragOverAgent?.value);
 
 let attSeq = 0;
 function nextAttId() {
@@ -1466,9 +1473,140 @@ function onPaste(event) {
   }
 }
 
+// 面板整体都能接拖放：除了系统文件，还能接资产库的文件和画布节点上的素材
+function hasAcceptedDrag(event) {
+  const types = Array.from(event.dataTransfer?.types || []);
+  return (
+    types.includes("Files") ||
+    types.includes(FILE_ASSET_DRAG_TYPE) ||
+    types.includes(NODE_MEDIA_DRAG_TYPE)
+  );
+}
+
+function onPanelDragOver(event) {
+  if (!hasAcceptedDrag(event)) return;
+  dragging.value = true;
+}
+
+function onPanelDragLeave(event) {
+  // 在面板内部子元素之间移动不算离开
+  if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
+  dragging.value = false;
+}
+
+// 拖到面板外松手 / 按 Esc 取消时，dragleave 不一定补发，这里兜一次底
+function resetPanelDrag() {
+  dragging.value = false;
+}
+
 function onDrop(event) {
   dragging.value = false;
-  addFiles(event.dataTransfer?.files);
+  const dt = event.dataTransfer;
+  if (!dt) return;
+  // 节点媒体条：载荷只有 {nodeId, index}，按画布数据取回那一条素材
+  const nodeRaw = dt.getData(NODE_MEDIA_DRAG_TYPE);
+  if (nodeRaw) {
+    try {
+      const { nodeId, index } = JSON.parse(nodeRaw);
+      const node = (graph?.nodes?.value || []).find((item) => item.id === nodeId);
+      const media = (node?.data?.media || [])[index];
+      if (media?.ref?.filename) {
+        addRefs([{ ...media.ref, name: media.name, kind: media.kind }]);
+      }
+    } catch {
+      // 数据不合法就忽略这次拖放
+    }
+    return;
+  }
+  // 资产库：和拖到画布是同一种载荷，收藏目录先复制进 input
+  const libraryRaw = dt.getData(FILE_ASSET_DRAG_TYPE);
+  if (libraryRaw) {
+    let refs = [];
+    try {
+      const parsed = JSON.parse(libraryRaw);
+      refs = (Array.isArray(parsed) ? parsed : [parsed]).filter((ref) => ref && ref.filename);
+    } catch {
+      return;
+    }
+    if (refs.some((ref) => ref.type === "property")) {
+      propertyToInput(refs).then((next) => addRefs(next));
+      return;
+    }
+    addRefs(refs);
+    return;
+  }
+  addFiles(dt.files);
+}
+
+// 画布上按住修饰键拖节点素材时，useGraph 把这一批素材发过来
+function onAgentAttach(event) {
+  const items = event.detail?.items || [];
+  addRefs(
+    items
+      .filter((item) => item?.ref?.filename)
+      .map((item) => ({ ...item.ref, name: item.name, kind: item.kind }))
+  );
+}
+
+function kindOfName(name) {
+  const ext = String(name || "").toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || "";
+  if (["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].includes(ext)) return "image";
+  if (["mp4", "webm", "mov", "mkv", "m4v"].includes(ext)) return "video";
+  if (["mp3", "wav", "flac", "m4a", "ogg", "aac"].includes(ext)) return "audio";
+  return "";
+}
+
+// 画布 / 资产库里的素材已经在 ComfyUI 的目录里了，不再上传：
+// 视频音频直接留引用；图片要转 data URL 才能发多模态，转完才算可发送
+async function addRefs(refs) {
+  for (const ref of refs) {
+    if (pendingFiles.value.length >= MAX_FILES) {
+      toast.info(`一次最多带 ${MAX_FILES} 个附件`);
+      break;
+    }
+    const kind = ref.kind || kindOfName(ref.filename);
+    if (!kind) continue;
+    const target = {
+      filename: ref.filename,
+      subfolder: ref.subfolder || "",
+      type: ref.type || "input",
+    };
+    const name = ref.name || ref.filename;
+    if (kind !== "image") {
+      pendingFiles.value.push(
+        reactive({
+          id: nextAttId(),
+          kind,
+          name,
+          url: viewUrlOf(target),
+          pending: false,
+          ref: target,
+          error: "",
+        })
+      );
+      continue;
+    }
+    // 先拿 /view 当预览，dataUrl 转完再补上；没有 dataUrl 的图片发送时会被跳过
+    const att = reactive({
+      id: nextAttId(),
+      kind,
+      name,
+      url: viewUrlOf(target),
+      dataUrl: "",
+      pending: true,
+    });
+    pendingFiles.value.push(att);
+    try {
+      const response = await fetch(viewUrlOf(target));
+      if (!response.ok) throw new Error("读取失败");
+      const blob = await response.blob();
+      att.dataUrl = await readDataUrl(new File([blob], ref.filename, { type: blob.type || "image/png" }));
+      att.pending = false;
+    } catch {
+      removePending(att);
+      toast.error(`「${name}」读取失败，没加进来`);
+    }
+  }
 }
 
 function readDataUrl(file) {
@@ -3155,6 +3293,9 @@ watch(
 
 onMounted(() => {
   window.addEventListener("keydown", onEsc, true);
+  window.addEventListener("infinite-canvas:agent-attach", onAgentAttach);
+  window.addEventListener("dragend", resetPanelDrag, true);
+  window.addEventListener("drop", resetPanelDrag, true);
   document.addEventListener("pointerdown", onDocPointerDown);
   nextTick(() => {
     attachRailObserver();
@@ -3179,6 +3320,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEsc, true);
+  window.removeEventListener("infinite-canvas:agent-attach", onAgentAttach);
+  window.removeEventListener("dragend", resetPanelDrag, true);
+  window.removeEventListener("drop", resetPanelDrag, true);
   document.removeEventListener("pointerdown", onDocPointerDown);
   if (railObserver) railObserver.disconnect();
 });
@@ -4555,16 +4699,36 @@ function onEsc(event) {
 }
 
 .ap-input {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  transition: background 0.15s;
+  /* 圆角和高亮虚线常驻（常态透明），只淡入淡出颜色：
+     否则高亮撤掉的瞬间圆角跟着回到 0，底色还在渐隐，会闪一下直角 */
+  border-radius: 12px;
+  background: transparent;
+  transition: background-color 0.15s ease;
 }
 
-/* 拖文件悬停在输入区上时高亮 */
+/* 拖文件 / 素材悬停在输入区上时高亮：底色 + 虚线描边，两种拖拽（HTML5 与修饰键手势）都走这里。
+   虚线用伪元素画，outline 的圆角在各浏览器上不一致 */
 .ap-input.is-drop {
   background: var(--c-accent-weak);
+}
+
+.ap-input::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px dashed transparent;
+  border-radius: 10px;
+  pointer-events: none;
+  transition: border-color 0.15s ease;
+}
+
+.ap-input.is-drop::after {
+  border-color: var(--c-accent);
 }
 
 /* 待发送附件缩略图 */

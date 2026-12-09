@@ -1480,9 +1480,13 @@ const shotStates = computed(() =>
     if (!id) return null;
     const state = graph?.runStates?.[id];
     if (state) return SHOT_STATES[state.status] || null;
-    // 运行态只保留一秒，之后按节点是否已有产物判定为已完成
+    // 运行态只保留一秒，之后按节点是否已有产物判定为已完成；
+    // 任务跑出纯文本时会变成文本节点，文本本身也算产物，才能亮出「已完成」和任务锁
     const node = (graph?.nodes?.value || []).find((item) => item.id === id);
-    return node && (node.data?.media || []).length ? SHOT_STATES.done : null;
+    const hasProduct =
+      (node?.data?.media || []).length > 0 ||
+      (node?.type === "text" && !!String(node.data?.text || "").trim());
+    return node && hasProduct ? SHOT_STATES.done : null;
   })
 );
 

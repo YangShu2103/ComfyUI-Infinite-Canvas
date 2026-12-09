@@ -33,7 +33,7 @@ from .canvases import (
 )
 from .comfy import (
     list_loras, list_node_inputs, execute_workflow, prompt_result, abort_prompt,
-    queue_history, free_memory,
+    queue_history, free_memory, system_stats,
 )
 from .timeline import (
     timeline_export_start, timeline_export_status, timeline_export_cancel,
@@ -117,6 +117,7 @@ def register(app):
             web.post(f"{API_PREFIX}/queue/abort", abort_prompt),
             web.get(f"{API_PREFIX}/queue/history", queue_history),
             web.post(f"{API_PREFIX}/free", free_memory),
+            web.get(f"{API_PREFIX}/system-stats", system_stats),
             web.post(f"{API_PREFIX}/timeline/export", timeline_export_start),
             web.get(f"{API_PREFIX}/timeline/export/{{job_id}}", timeline_export_status),
             web.post(

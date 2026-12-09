@@ -2293,6 +2293,8 @@ export function useGraph() {
   // 普通拖动照旧移动节点位置，不会误加素材
   const mediaDropTarget = ref("");
   const mediaDrag = ref(null);
+  // 修饰键拖素材时指针是否落在对话面板上：面板据此高亮，松手时接走这批素材
+  const mediaDragOverAgent = ref(false);
   const MEDIA_DROP_TYPES = new Set(["timeline", "preprocess"]);
   let mediaDragSession = null;
 
@@ -2363,7 +2365,27 @@ export function useGraph() {
     }
     mediaDrag.value.x = event.clientX;
     mediaDrag.value.y = event.clientY;
-    const id = mediaDropNodeAt(event.clientX, event.clientY);
+    // 落在对话面板 / 资产库收藏区上时不算节点落点：它们盖住的节点不该被高亮，
+    // 松手也交给各自的面板接走（见 onMediaDragEnd）
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const overAgent = !!hit?.closest?.(".agent-panel");
+    const overCollect = !!hit?.closest?.(".manage-tree, .manage-grid");
+    if (mediaDragOverAgent.value !== overAgent) mediaDragOverAgent.value = overAgent;
+    // 收藏区高亮：HTML5 拖放靠 dragover 自己点亮，指针手势没有这个事件，
+    // 这里按落点算出目标分类（和资产库的 GRID_DROP 同一套标记）再通知面板
+    const rowEl = hit?.closest?.(".tree-row");
+    const collectKey = rowEl
+      ? rowEl.dataset.rowPath || ""
+      : hit?.closest?.(".manage-grid")
+        ? "__grid__"
+        : "";
+    if (session.collectKey !== collectKey) {
+      session.collectKey = collectKey;
+      window.dispatchEvent(
+        new CustomEvent("infinite-canvas:library-collect-hover", { detail: { key: collectKey } })
+      );
+    }
+    const id = overAgent || overCollect ? "" : mediaDropNodeAt(event.clientX, event.clientY);
     if (mediaDropTarget.value !== id) mediaDropTarget.value = id;
   }
 
@@ -2373,9 +2395,36 @@ export function useGraph() {
     window.removeEventListener("pointermove", onMediaDragMove, true);
     window.removeEventListener("pointerup", onMediaDragEnd, true);
     const dropId = mediaDropTarget.value;
+    const overAgent = mediaDragOverAgent.value;
+    const pos = mediaDrag.value ? { x: mediaDrag.value.x, y: mediaDrag.value.y } : null;
+    // 手势结束：把分类高亮撤掉
+    if (session?.collectKey) {
+      window.dispatchEvent(
+        new CustomEvent("infinite-canvas:library-collect-hover", { detail: { key: "" } })
+      );
+    }
     mediaDropTarget.value = "";
+    mediaDragOverAgent.value = false;
     mediaDrag.value = null;
-    if (!session?.moved || !dropId) return;
+    if (!session?.moved || !pos) return;
+    // 拖到对话面板：把这批素材交给面板当附件，画布上不新建节点
+    if (overAgent) {
+      window.dispatchEvent(
+        new CustomEvent("infinite-canvas:agent-attach", { detail: { items: session.items } })
+      );
+      return;
+    }
+    // 拖到资产库的「收藏资产」上：交给收藏面板，按落点判断落到哪个分类
+    const hit = document.elementFromPoint(pos.x, pos.y);
+    if (hit?.closest?.(".manage-tree, .manage-grid")) {
+      window.dispatchEvent(
+        new CustomEvent("infinite-canvas:library-collect", {
+          detail: { items: session.items, x: pos.x, y: pos.y },
+        })
+      );
+      return;
+    }
+    if (!dropId) return;
     const targetNode = nodes.value.find((node) => node.id === dropId);
     if (!targetNode) return;
     const existing = new Set(
@@ -2884,15 +2933,71 @@ export function useGraph() {
     }, 4000);
   }
 
+  // 文本产物不能内联在工作流节点上：预处理子节点跑出文本时，在它右侧单开一个文本节点，
+  // 并连一条来源线；重跑复用 data.textNodeId 指向的那个，不重复堆节点
+  function spawnTextResult(node, text) {
+    const existing = node.data?.textNodeId
+      ? nodes.value.find((item) => item.id === node.data.textNodeId)
+      : null;
+    if (existing) {
+      existing.data.text = text;
+      return existing.id;
+    }
+    const id = newId();
+    const width = node.dimensions?.width || 320;
+    nodes.value = nodes.value.concat([
+      {
+        id,
+        type: "text",
+        position: {
+          x: Math.round((node.position?.x || 0) + width + 56),
+          y: Math.round(node.position?.y || 0),
+        },
+        data: {
+          ...baseData("文本节点"),
+          title: nextTitle("文本"),
+          // 文本节点不参与出图，工作流留空
+          workflow: "",
+          text,
+          w: PROMPT_WIDTH,
+          h: PROMPT_HEIGHT,
+        },
+      },
+    ]);
+    node.data.textNodeId = id;
+    addEdge(node.id, null, id, null);
+    return id;
+  }
+
   // 文本产物：普通节点直接原地变成文本节点（保留 id、位置和已有连线），
-  // 不再额外生成一个新节点；预处理派发的子节点由预处理逻辑管理，只记结果不换类型
+  // 不再额外生成一个新节点；预处理派发的子节点要保持工作流节点，走 spawnTextResult 另开一个
   function convertNodeToText(nodeId, text) {
     const node = nodes.value.find((item) => item.id === nodeId);
     if (!node) return null;
 
     if (node.data?.fromPreprocess) {
-      node.data.textResult = text;
-      return node.id;
+      // 任务子节点跑出纯文本：这个节点自己就变成文本节点，不再留一个空的工作流节点；
+      // 任务角标和来源标记保留，画布上还能看出它属于哪个任务，继承链也不会断
+      const data = node.data;
+      const replacement = {
+        ...node,
+        type: "text",
+        data: {
+          ...baseData("文本节点"),
+          title: data.title || nextTitle("文本"),
+          autoTitle: data.autoTitle !== false,
+          workflow: "",
+          text,
+          w: PROMPT_WIDTH,
+          h: PROMPT_HEIGHT,
+          fromPreprocess: true,
+          preprocessId: data.preprocessId,
+          shotId: data.shotId,
+          taskLabel: data.taskLabel,
+        },
+      };
+      nodes.value = nodes.value.map((item) => (item.id === node.id ? replacement : item));
+      return replacement.id;
     }
 
     const replacement = {
@@ -2938,8 +3043,15 @@ export function useGraph() {
 
     if (text) {
       if (items.length) {
-        // 同时有素材和文本：素材照常进节点，文本只留档
-        if (target) target.data.textResult = text;
+        // 同时有素材和文本：素材照常进节点，文本另外成节点，不再塞进节点里显示
+        if (target) {
+          if (target.data?.fromPreprocess) {
+            delete target.data.textResult;
+            spawnTextResult(target, text);
+          } else {
+            target.data.textResult = text;
+          }
+        }
       } else {
         // 纯文本产物：节点本身改成文本节点
         convertNodeToText(nodeId, text);
@@ -3472,6 +3584,51 @@ export function useGraph() {
       .filter((id) => nodeBusy(id) || shotRuns.has(id));
   }
 
+  // 勾了「继承」的任务要接着用上一个任务的文本产物（比如反推出来的提示词）：
+  // 找到等待边指向上游任务，再取它的文本（纯文本时上游自己就是文本节点），
+  // 并补一条 文本 → 本节点 的连线
+  function inheritedTextSource(nodeId) {
+    const waitEdge = edges.value.find((edge) => edge.target === nodeId && edge.data?.wait);
+    if (!waitEdge) return null;
+    const prev = flow.findNode(waitEdge.source);
+    if (!prev) return null;
+    const textNode =
+      prev.type === "text"
+        ? prev
+        : prev.data?.textNodeId
+          ? flow.findNode(prev.data.textNodeId)
+          : null;
+    if (!textNode) return null;
+    // 上游自己就是文本节点时，等待边本身就是那条来源连线
+    if (textNode.id !== nodeId && !edges.value.some((edge) => edge.source === textNode.id && edge.target === nodeId)) {
+      addEdge(textNode.id, null, nodeId, null);
+    }
+    return textNode;
+  }
+
+  // 任务子节点上一轮跑出纯文本会变成文本节点；重新派发前还原成工作流节点，
+  // 工作流 / 参数随后由 applyShotToNode 从任务里重新写回
+  function restoreShotNode(node) {
+    const data = node.data || {};
+    const restored = {
+      ...node,
+      type: "workflow",
+      data: {
+        ...baseData("节点"),
+        title: data.title || nextTitle("节点"),
+        autoTitle: data.autoTitle !== false,
+        fromPreprocess: true,
+        preprocessId: data.preprocessId,
+        shotId: data.shotId,
+        taskLabel: data.taskLabel,
+        media: [],
+        index: 0,
+      },
+    };
+    nodes.value = nodes.value.map((item) => (item.id === node.id ? restored : item));
+    return restored;
+  }
+
   // 上游没结束就先挂"等待中"，等全部空闲再提交（和画布上手动点运行的等待流程一致）。
   // 返回 false 表示等待期间被中断 / 节点被删，这次不再提交。
   // 不设超时：上游可能是跑两小时的视频任务，提前放开会让下游拿不到它的产物
@@ -3529,6 +3686,19 @@ export function useGraph() {
       for (const field of fields) {
         params[field.nodeId] = params[field.nodeId] || {};
         params[field.nodeId][field.key] = resolveShotField(node.data, field, media);
+      }
+
+      // 继承了上一个任务：把它的文本产物（反推结果）拼到本任务的提示词前面，
+      // 和普通节点的「上游文本节点」表现一致
+      const upstreamText = String(inheritedTextSource(nodeId)?.data?.text || "").trim();
+      if (upstreamText) {
+        const field = fields.find((item) => item.type === "textarea" || item.type === "text");
+        if (field) {
+          params[field.nodeId] = params[field.nodeId] || {};
+          params[field.nodeId][field.key] = [upstreamText, params[field.nodeId][field.key]]
+            .filter((value) => value != null && String(value).trim() !== "")
+            .join("\n");
+        }
       }
 
       // 拉字段 / 等上传期间节点可能已被删掉
@@ -3715,10 +3885,12 @@ export function useGraph() {
         const chainFrom = shot.wait ? prevTarget : null;
         const existed = !!(shot.nodeId && flow.findNode(shot.nodeId));
         const targetId = existed ? shot.nodeId : createShotNode(nodeId, shot, index, chainFrom);
-        const target = flow.findNode(targetId);
+        let target = flow.findNode(targetId);
         if (!target) throw new Error("分镜节点创建失败");
         // 已锁定且节点还在：保留上一次的产物，不清理也不重新提交
         const skip = !!shot.locked && existed;
+        // 上一轮跑出纯文本的任务已经变成文本节点，重新派发前先还原成工作流节点
+        if (!skip) target = restoreShotNode(target);
         if (skip) {
           target.data.taskLabel = `任务 ${index + 1}`;
         } else {
@@ -3851,6 +4023,7 @@ export function useGraph() {
     setNodeMedia,
     mediaDropTarget,
     mediaDrag,
+    mediaDragOverAgent,
     appendFilesToShot,
     spawnChildNode,
     spawnPreprocessNode,

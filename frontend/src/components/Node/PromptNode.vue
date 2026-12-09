@@ -8,9 +8,14 @@
     @dragover.prevent.stop="onNodeDragOver"
     @drop.prevent.stop="onNodeDrop"
   >
-    <!-- 标题在输入框上方，和参考图的文本节点一致 -->
+    <!-- 标题在输入框上方，和参考图的文本节点一致；任务跑出来的文本带任务角标 -->
     <div class="text-head">
-      <NodeTitle class="text-title" :title="title" @rename="renameNode" />
+      <NodeTitle
+        class="text-title"
+        :title="title"
+        :badge="data.fromPreprocess ? data.taskLabel || '预处理' : ''"
+        @rename="renameNode"
+      />
     </div>
 
     <div class="text-body-wrap">

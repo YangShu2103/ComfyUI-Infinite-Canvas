@@ -253,6 +253,60 @@ async def queue_history(request):
     )
 
 
+def _byte_count(value):
+    """把 /system_stats 里的数值转成 int；脏数据一律当 0"""
+    try:
+        return max(int(value), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def system_stats(request):
+    """ComfyUI 占用的显存 / 内存：转发 /system_stats 并归一化
+
+    前端只要「已用 / 总量」两个数，设备差异都在这里抹平：
+    多卡累加；没有 vram_total 的设备（MPS / CPU）退回 torch 的统计；
+    老版本 ComfyUI 的 system 只有 total / available，也一起兼容。
+    """
+    origin = _comfy_base(request)
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{origin}/system_stats") as response:
+                if response.status >= 400:
+                    return web.json_response({"error": "读取显存信息失败"}, status=502)
+                data = await response.json(content_type=None)
+    except aiohttp.ClientError as exc:
+        return web.json_response({"error": f"连接 ComfyUI 失败: {exc}"}, status=502)
+
+    data = data if isinstance(data, dict) else {}
+    devices = data.get("devices") or []
+    vram_total = 0
+    vram_free = 0
+    for device in devices:
+        if not isinstance(device, dict):
+            continue
+        total = _byte_count(device.get("vram_total"))
+        free = _byte_count(device.get("vram_free"))
+        if total <= 0:
+            total = _byte_count(device.get("torch_vram_total"))
+            free = _byte_count(device.get("torch_vram_free"))
+        if total <= 0:
+            continue
+        vram_total += total
+        vram_free += min(free, total)
+
+    system = data.get("system") or {}
+    ram_total = _byte_count(system.get("ram_total")) or _byte_count(system.get("total"))
+    ram_free = _byte_count(system.get("ram_free")) or _byte_count(system.get("available"))
+
+    return web.json_response(
+        {
+            "vram": {"used": max(vram_total - vram_free, 0), "total": vram_total},
+            "ram": {"used": max(ram_total - ram_free, 0), "total": ram_total},
+        }
+    )
+
+
 async def free_memory(request):
     """卸载已加载的模型并清空显存 / 内存缓存（转发 ComfyUI 自身的 POST /free）
 

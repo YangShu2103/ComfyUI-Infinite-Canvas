@@ -2,6 +2,46 @@
   <div class="library-dock">
     <!-- 右上角圆角 tab：快捷键 / 提示词 / 资产库 / 日志 -->
     <div class="library-tabs">
+      <!-- 常驻显存胶囊：菜单里打开开关才出现，排在所有胶囊左边 -->
+      <div v-if="memPill" class="mem-pill" :title="memTip">
+        <div class="mem-metric">
+          <div class="mem-line">
+            <span class="mem-label">显存</span>
+            <span class="mem-value">{{ memText(memStats && memStats.vram) }}</span>
+          </div>
+          <span class="mem-track">
+            <i :style="{ width: `${memPercent(memStats && memStats.vram)}%` }" />
+          </span>
+        </div>
+        <div class="mem-metric">
+          <div class="mem-line">
+            <span class="mem-label">内存</span>
+            <span class="mem-value">{{ memText(memStats && memStats.ram) }}</span>
+          </div>
+          <span class="mem-track">
+            <i :style="{ width: `${memPercent(memStats && memStats.ram)}%` }" />
+          </span>
+        </div>
+        <button
+          class="mem-clean"
+          type="button"
+          :title="freeLabel"
+          :disabled="freeState === 'busy'"
+          @click.stop="freeMemory"
+        >
+          <!-- 清理成功短暂换成对勾，跟菜单里那行文案同步 -->
+          <svg v-if="freeState === 'done'" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <!-- 扫帚：一眼能看出是「清理」，橡皮擦容易误读成删除 -->
+          <svg v-else viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M19.36 2.72L20.78 4.14L15.06 9.85C16.13 11.39 16.28 13.24 15.38 14.44L9.06 8.12C10.26 7.22 12.11 7.37 13.65 8.44L19.36 2.72M5.93 17.57C3.92 15.56 2.69 13.16 2.35 10.92L7.23 8.83L14.67 16.27L12.58 21.15C10.34 20.81 7.94 19.58 5.93 17.57Z"
+            />
+          </svg>
+        </button>
+      </div>
       <button
         class="lib-tab"
         :class="{ 'is-active': panel === 'shortcut' }"
@@ -96,25 +136,39 @@
               </svg>
               <span>{{ isLight ? "暗色模式" : "亮色模式" }}</span>
             </button>
-            <button
-              class="cm-item"
-              type="button"
-              title="卸载已加载的模型并清空显存 / 内存缓存"
-              :disabled="freeState === 'busy'"
-              @click="freeMemory"
-            >
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-                <path
-                  d="M4 10h3M4 14h3M17 10h3M17 14h3M10 4v3M14 4v3M10 17v3M14 17v3"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                />
-              </svg>
-              <span>{{ freeLabel }}</span>
-            </button>
+            <!-- 释放显存 + 右侧常驻胶囊开关：整行要放两个可点区域，所以外面用 div，不再是一个 button -->
+            <div class="cm-item cm-row">
+              <button
+                class="cm-row-main"
+                type="button"
+                title="卸载已加载的模型并清空显存 / 内存缓存"
+                :disabled="freeState === 'busy'"
+                @click="freeMemory"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                  <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                  <path
+                    d="M4 10h3M4 14h3M17 10h3M17 14h3M10 4v3M14 4v3M10 17v3M14 17v3"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span>{{ freeLabel }}</span>
+              </button>
+              <button
+                class="cm-switch"
+                :class="{ 'is-on': memPill }"
+                type="button"
+                role="switch"
+                :aria-checked="memPill"
+                :title="memPill ? '收起右上角的显存胶囊' : '在右上角常驻显存 / 内存胶囊'"
+                @click.stop="memPill = !memPill"
+              >
+                <span class="cm-switch-dot" />
+              </button>
+            </div>
             <button class="cm-item" type="button" @click.stop="toggleFlow">
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <path
@@ -388,6 +442,7 @@
                   v-for="row in flatTree"
                   :key="row.path"
                   class="tree-row"
+                  :data-row-path="row.path"
                   :class="{
                     'is-active': activePath === row.path,
                     'is-drop': !!row.path && dropPath === row.path,
@@ -804,6 +859,8 @@ async function freeMemory() {
     const response = await fetch("/infinite_canvas/api/free", { method: "POST" });
     if (!response.ok) throw new Error(String(response.status));
     freeState.value = "done";
+    // 清理完数字要立刻降下来，不等下一次轮询
+    if (memPill.value) loadMemStats();
   } catch {
     freeState.value = "error";
   }
@@ -811,6 +868,79 @@ async function freeMemory() {
     freeState.value = "idle";
   }, 2000);
 }
+
+// ------------------------------------------------------------ 显存 / 内存胶囊
+// 开启后常驻在右上角胶囊行最左边，每 3 秒问一次后端（后端转发 ComfyUI /system_stats）
+const MEM_PILL_KEY = "infinite-canvas:mem-pill";
+const MEM_POLL_MS = 3000;
+const GB = 1024 ** 3;
+
+const memPill = ref(localStorage.getItem(MEM_PILL_KEY) === "1");
+// null = 还没拿到数据；memError = 这次请求失败，胶囊显示「—」
+const memStats = ref(null);
+const memError = ref(false);
+let memTimer = null;
+
+function memPercent(part) {
+  if (!part || !part.total) return 0;
+  return Math.min(100, Math.max(0, (part.used / part.total) * 100));
+}
+
+function gbText(bytes) {
+  return `${(bytes / GB).toFixed(1)}G`;
+}
+
+function memText(part) {
+  if (memError.value) return "—";
+  // 首次还没回来：占位，避免胶囊宽度跳一下
+  if (!part) return "…";
+  // 没有显存的设备（纯 CPU / 部分 MPS）后端会给 total = 0
+  if (!part.total) return "—";
+  return `${gbText(part.used)} / ${gbText(part.total)}`;
+}
+
+const memTip = computed(() => {
+  if (memError.value) return "读不到 ComfyUI 的显存 / 内存占用";
+  if (!memStats.value) return "正在读取 ComfyUI 的显存 / 内存占用";
+  const { vram, ram } = memStats.value;
+  return `ComfyUI 已用显存 ${gbText(vram.used)} / ${gbText(vram.total)}，已用内存 ${gbText(ram.used)} / ${gbText(ram.total)}`;
+});
+
+async function loadMemStats() {
+  try {
+    const response = await fetch("/infinite_canvas/api/system-stats");
+    if (!response.ok) throw new Error(String(response.status));
+    memStats.value = await response.json();
+    memError.value = false;
+  } catch {
+    memError.value = true;
+  }
+}
+
+function stopMemTimer() {
+  clearInterval(memTimer);
+  memTimer = null;
+}
+
+function startMemTimer() {
+  stopMemTimer();
+  if (memPill.value) {
+    loadMemStats();
+    // 页面在后台只保留定时器空转，切回前台再补一次，避免白请求
+    memTimer = setInterval(() => {
+      if (!document.hidden) loadMemStats();
+    }, MEM_POLL_MS);
+  }
+}
+
+function onVisibilityChange() {
+  if (memPill.value && !document.hidden) loadMemStats();
+}
+
+watch(memPill, (on) => {
+  localStorage.setItem(MEM_PILL_KEY, on ? "1" : "0");
+  startMemTimer();
+});
 
 function switchTheme() {
   toggleTheme();
@@ -866,9 +996,13 @@ function onAssetsChanged(event) {
 onMounted(() => {
   embedded.value = window.self !== window.top;
   document.addEventListener("pointerdown", onDocPointerDown, true);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("infinite-canvas:assets-changed", onAssetsChanged);
   window.addEventListener("infinite-canvas:canvas-switched", onCanvasSwitched);
   window.addEventListener("infinite-canvas:canvases-changed", onCanvasesChanged);
+  window.addEventListener("infinite-canvas:library-collect", onLibraryCollect);
+  window.addEventListener("infinite-canvas:library-collect-hover", onLibraryCollectHover);
+  if (memPill.value) startMemTimer();
 });
 
 // 切换 / 新建画布：面板常驻时也得跟着换成新画布的分类和收藏
@@ -903,8 +1037,12 @@ async function onPromptClick(item) {
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocPointerDown, true);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
   window.removeEventListener("infinite-canvas:assets-changed", onAssetsChanged);
+  window.removeEventListener("infinite-canvas:library-collect", onLibraryCollect);
+  window.removeEventListener("infinite-canvas:library-collect-hover", onLibraryCollectHover);
   clearTimeout(freeTimer);
+  stopMemTimer();
   stopHistoryTimer();
   closeHistorySocket();
 });
@@ -1534,12 +1672,43 @@ async function collectInto(ctx, refs) {
   await loadPropertyTree();
 }
 
+// 画布上按住修饰键拖节点素材时不走 HTML5 拖放，拿不到 drop 事件：
+// useGraph 在松手时把素材和坐标发过来，这里按落点找分类
+function onLibraryCollectHover(event) {
+  // 指针手势没有 dragover，高亮只能由 useGraph 按落点算出来推过来
+  dropPath.value = event.detail?.key || "";
+}
+
+function onLibraryCollect(event) {
+  const detail = event.detail || {};
+  const refs = (detail.items || [])
+    .filter((item) => item?.ref?.filename)
+    .map((item) => ({
+      filename: item.ref.filename,
+      subfolder: item.ref.subfolder || "",
+      type: item.ref.type || "output",
+    }));
+  if (!refs.length) return;
+  const hit = document.elementFromPoint(detail.x, detail.y);
+  // 落在分类行上：收藏进那一类；落在右侧网格上：收藏进当前选中的分类
+  const rowPath = hit?.closest?.(".tree-row")?.dataset?.rowPath;
+  if (rowPath) {
+    const row = flatTree.value.find((item) => item.path === rowPath);
+    // 画布 / 共享资产的根目录不是分类，不收素材
+    if (row && !row.root) collectInto(row.ctx, refs);
+    return;
+  }
+  if (hit?.closest?.(".manage-grid")) {
+    if (!activeCtx.value.canvas && !activeCtx.value.path) return;
+    collectInto(activeCtx.value, refs);
+  }
+}
+
 function onFolderDragOver(row) {
   // 画布根节点不是分类，不收素材
   if (row.root) return;
   dropPath.value = row.path;
 }
-
 function onFolderDragLeave(row) {
   if (dropPath.value === row.path) dropPath.value = "";
 }
@@ -2464,6 +2633,85 @@ function placePreview(width, height, ready) {
   color: var(--c-accent-ink);
 }
 
+/* 常驻显存胶囊：与右侧胶囊同高同款描边，内容分成显存 / 内存两格 + 清理按钮 */
+.mem-pill {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 11px;
+}
+
+.mem-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 72px;
+}
+
+.mem-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mem-label {
+  color: var(--c-muted);
+  font-size: 10px;
+}
+
+.mem-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-track {
+  display: block;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-text) 14%, transparent);
+  overflow: hidden;
+}
+
+.mem-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--c-accent);
+  transition: width 0.3s ease;
+}
+
+.mem-clean {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.mem-clean:hover {
+  background: var(--c-hover);
+  color: var(--c-strong-text);
+}
+
+.mem-clean:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* 菜单胶囊：排在日志右边，弹层向下展开 */
 .canvas-menu {
   position: relative;
@@ -2562,6 +2810,66 @@ function placePreview(width, height, ready) {
   margin-left: auto;
   color: var(--c-muted);
   font-size: 12px;
+}
+
+/* 「释放显存」这一行拆成两个可点区域：左边清理，右边常驻胶囊开关 */
+.cm-row {
+  padding: 0 10px 0 0;
+  cursor: default;
+}
+
+.cm-row-main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cm-row-main:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.cm-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cm-switch-dot {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--c-surface);
+  box-shadow: 0 1px 2px var(--c-shadow);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.cm-switch.is-on {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+}
+
+.cm-switch.is-on .cm-switch-dot {
+  transform: translateX(13px);
+  background: var(--c-on-accent);
 }
 
 .cm-fade-enter-active,
@@ -3153,6 +3461,7 @@ function placePreview(width, height, ready) {
 
 /* 拖素材到分类上时的落点高亮 */
 .tree-row.is-drop {
+  border-radius: 8px;
   outline: 1px dashed var(--c-accent);
   outline-offset: -1px;
   background: color-mix(in srgb, var(--c-accent) 16%, transparent);
@@ -3277,6 +3586,7 @@ function placePreview(width, height, ready) {
 
 /* 拖素材到收藏网格上：整个网格作为落点高亮 */
 .manage-grid.is-drop {
+  border-radius: 10px;
   outline: 1px dashed var(--c-accent);
   outline-offset: -3px;
   background: color-mix(in srgb, var(--c-accent) 10%, transparent);

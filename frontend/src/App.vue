@@ -126,7 +126,7 @@ import ToastHost from "./components/ToastHost.vue";
 import { dialogs, openDialog, closeAllDialogs } from "./stores/dialogs.js";
 import { useGraph } from "./composables/useGraph.js";
 import { useCanvas } from "./composables/useCanvas.js";
-import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, useLibrary } from "./composables/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, propertyToInput, useLibrary } from "./composables/useLibrary.js";
 import { useTheme } from "./composables/useTheme.js";
 import { saveBlob } from "./utils/download";
 
@@ -242,6 +242,7 @@ const {
   restoreRunStates,
   mediaDropTarget,
   mediaDrag,
+  mediaDragOverAgent,
   selectionKeyCode,
   deleteKeyCode,
 } = useGraph();
@@ -858,6 +859,7 @@ provide("canvasGraph", {
   appendItems,
   mediaDropTarget,
   mediaDrag,
+  mediaDragOverAgent,
   appendFilesToShot,
   spawnChildNode,
   spawnTimelineNode,
@@ -1065,32 +1067,6 @@ async function onDrop(event) {
 
   // 一次拖入的多个文件会放进同一个新节点
   await importMedia(event.clientX, event.clientY, files);
-}
-
-// 收藏素材（property 目录）不在 ComfyUI 的 input/output 下，/view 拿不到；
-// 拖到画布时先让后端复制一份到 input，再按普通素材引用
-async function propertyToInput(refs) {
-  const out = [];
-  for (const ref of refs) {
-    if (ref.type !== "property") {
-      out.push(ref);
-      continue;
-    }
-    try {
-      const response = await fetch("/infinite_canvas/api/library/property/use", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ canvas: ref.canvas || "", path: ref.path || "" }),
-      });
-      const data = await response.json();
-      if (response.ok && data.filename) {
-        out.push({ filename: data.filename, subfolder: "", type: "input", name: data.name });
-      }
-    } catch {
-      // 复制失败就跳过这一张，其余照常投放
-    }
-  }
-  return out;
 }
 </script>
 

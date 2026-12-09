@@ -103,7 +103,7 @@
               <!-- 编辑：在预览图上直接涂抹 -->
               <button
                 v-if="mode === 'preview' && isImage"
-                class="side-compare side-edit"
+                class="side-action side-edit"
                 :class="{ 'is-active': editing }"
                 type="button"
                 @click="toggleEdit"
@@ -490,6 +490,12 @@ const graph = inject("canvasGraph");
 // 预览工具栏：全屏与截帧按钮放在右侧工具栏，实际动作交给 PreviewPane
 const previewRef = ref(null);
 const previewFullscreen = computed(() => !!previewRef.value?.fullscreen);
+// 双击节点是「只借全屏」：退出全屏时把面板一起收起，不用再关一次小预览
+const fullscreenOnly = ref(false);
+watch(previewFullscreen, (on) => {
+  if (on || !fullscreenOnly.value) return;
+  closePanel();
+});
 const previewBusy = computed(() => !!previewRef.value?.exporting);
 const previewIsVideo = computed(() => current.value?.kind === "video");
 // 蒙板状态由 PreviewPane 持有，右侧按钮通过 ref 读取/操作
@@ -946,6 +952,7 @@ function trigger(action) {
   }
   panelOpen.value = true;
   showContent.value = false;
+  fullscreenOnly.value = false;
   mode.value = action.mode || "preview";
   // 每次从图标进入宫格都先落在「分割」
   if (action.key === "grid") gridMode.value = "split";
@@ -969,18 +976,26 @@ function closePanel() {
   showContent.value = false;
   comparing.value = false;
   editing.value = false;
+  fullscreenOnly.value = false;
   mode.value = "preview";
 }
 
-// 双击节点素材时由父组件调用：直接打开预览面板
+// 双击节点素材时由父组件调用：直接进全屏预览，不留下小预览面板
 function openPreviewPanel() {
   panelOpen.value = true;
   showContent.value = false;
   comparing.value = false;
   editing.value = false;
+  fullscreenOnly.value = true;
   mode.value = "preview";
   nextTick(() => {
     showContent.value = true;
+    // 预览组件挂上之后才能切全屏；已经在全屏就别再切回去
+    nextTick(() => {
+      if (previewRef.value && !previewRef.value.fullscreen) {
+        previewRef.value.toggleFullscreen();
+      }
+    });
   });
 }
 
@@ -1591,5 +1606,13 @@ async function onMerge(blob, filename) {
 .side-action:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* 编辑中：按钮变成「退出编辑」，用危险色，和右侧其它动作区分开 */
+.side-edit.is-active,
+.side-edit.is-active:hover {
+  color: var(--c-danger);
+  border-color: color-mix(in srgb, var(--c-danger) 70%, transparent);
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
 }
 </style>

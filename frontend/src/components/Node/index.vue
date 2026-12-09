@@ -140,19 +140,7 @@
         />
       </div>
     </div>
-    <!-- 仅预处理派发的子节点保留文本展示（普通节点遇到文本产物会直接变成文本节点） -->
-    <div
-      v-else-if="!culled && !showProgress && data.fromPreprocess && data.textResult"
-      class="node-empty is-text"
-      title="双击查看完整文本"
-      @dblclick.stop="openTextPreview"
-    >
-      <div class="node-text-result">
-        <span class="node-text-label">文本结果</span>
-        <p class="node-text-body">{{ data.textResult }}</p>
-        <span class="node-text-hint">双击查看完整文本</span>
-      </div>
-    </div>
+    <!-- 文本产物一律单独成文本节点，节点里不再内联展示文本 -->
     <div v-else-if="!culled && !showProgress" class="node-empty">
       <!-- 只有这块虚线区域是上传热区，点节点其他地方只做选中/展开面板。
            预览节点（工作流配置右侧）不接管上传，所以整块热区都不给：
@@ -802,7 +790,7 @@ import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { resolutionSize } from "../../utils/bbox.js";
 import { gestureHeld, matchShortcut } from "../../keymap.js";
-import { useLibrary } from "../../composables/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE, useLibrary } from "../../composables/useLibrary.js";
 import { toast } from "../../composables/useToast.js";
 import { loadWorkflowFields } from "../../composables/useWorkflowFields.js";
 
@@ -1019,16 +1007,11 @@ function select(i) {
   props.data.index = i;
 }
 
-// 上方操作组件实例：双击素材时借用它的预览面板
+// 上方操作组件实例：双击素材时直接借它进全屏预览
 const actionsRef = ref(null);
 
 function openPreviewPanel(i) {
   if (i !== index.value) select(i);
-  actionsRef.value?.openPreviewPanel();
-}
-
-// 文本类产物：双击节点打开预览面板看全文
-function openTextPreview() {
   actionsRef.value?.openPreviewPanel();
 }
 
@@ -1193,12 +1176,28 @@ function onStripDragStart(event, entry) {
   event.dataTransfer.effectAllowed = "copyMove";
   // 部分浏览器需要写入数据才会真正开始拖拽
   event.dataTransfer.setData("text/plain", String(entry.i));
-  // 自己的素材可以拖出媒体条：落在画布空白处会新建一个节点
+  // 自己的素材可以拖出媒体条：落在画布空白处会新建一个节点，
+  // 落在资产库的分类上会被收藏（那边认的是资产库那套引用载荷）
   if (entry.group === "own") {
     event.dataTransfer.setData(
       ASSET_DRAG_TYPE,
       JSON.stringify({ nodeId: props.id, index: entry.i })
     );
+    const ref = entry.item?.ref;
+    if (ref?.filename) {
+      event.dataTransfer.setData(
+        FILE_ASSET_DRAG_TYPE,
+        JSON.stringify([
+          {
+            filename: ref.filename,
+            subfolder: ref.subfolder || "",
+            type: ref.type || "output",
+            name: entry.item.name || ref.filename,
+            kind: entry.item.kind || "image",
+          },
+        ])
+      );
+    }
   }
 }
 
@@ -2661,54 +2660,6 @@ async function run() {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-/* 文本类工作流的结果：节点里直接显示前几行，双击看全文 */
-.node-empty.is-text {
-  padding: 8px 10px;
-  align-items: stretch;
-  cursor: zoom-in;
-}
-
-.node-text-result {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--c-line);
-  border-radius: 10px;
-  background: var(--c-input-bg);
-  overflow: hidden;
-}
-
-.node-text-label {
-  flex: 0 0 auto;
-  color: var(--c-muted);
-  font-size: 10px;
-  letter-spacing: 0.3px;
-}
-
-.node-text-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  color: var(--c-text);
-  font-size: 11px;
-  line-height: 1.7;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.node-text-hint {
-  flex: 0 0 auto;
-  color: var(--c-muted);
-  font-size: 10px;
 }
 
 .node-upload {
