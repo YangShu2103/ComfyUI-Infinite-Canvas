@@ -123,35 +123,50 @@
         </div>
       </div>
       <div class="ap-head-actions">
-        <button
-          v-if="messages.length"
-          class="ap-icon"
-          type="button"
-          title="清空消息"
-          aria-label="清空消息"
-          @click="clearMessages"
-        >
-          <!-- 橡皮擦而不是垃圾桶：这里只清掉当前对话的消息，对话本身还在列表里，
-               用垃圾桶会让人以为要点「删除这条对话」 -->
-          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-            <path
-              d="M7 21 2.7 16.7c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-            <path
-              d="M22 21H7M5 11l9 9"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
+        <div v-if="messages.length" class="ap-clear-wrap">
+          <button
+            class="ap-icon"
+            :class="{ 'is-on': clearOpen }"
+            type="button"
+            title="清空消息"
+            aria-label="清空消息"
+            :aria-expanded="clearOpen"
+            @click.stop="clearOpen = !clearOpen"
+          >
+            <!-- 橡皮擦而不是垃圾桶：这里只清掉当前对话的消息，对话本身还在列表里，
+                 用垃圾桶会让人以为要点「删除这条对话」 -->
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path
+                d="M7 21 2.7 16.7c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M22 21H7M5 11l9 9"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <!-- 清空是不可撤销的，点一下先问一句；气泡挂在按钮下面，
+               不遮消息区、也不用弹整屏对话框 -->
+          <Transition name="ap-drop">
+            <div v-if="clearOpen" class="ap-clear-pop" role="dialog" aria-label="清空消息确认" @click.stop>
+              <p class="ap-clear-pop-title">清空当前对话的消息？</p>
+              <p class="ap-clear-pop-hint">对话本身会保留，清空后不能撤销</p>
+              <div class="ap-clear-pop-actions">
+                <button class="ap-clear-pop-btn" type="button" @click="clearOpen = false">取消</button>
+                <button class="ap-clear-pop-btn is-danger" type="button" @click="confirmClear">清空</button>
+              </div>
+            </div>
+          </Transition>
+        </div>
         <button
           class="ap-icon"
           type="button"
@@ -561,6 +576,39 @@
             </div>
           </div>
         </div>
+        <!-- 用户消息的操作行：悬停时在气泡下方露出时间和复制按钮。
+             绝对定位挂在气泡下沿，不占高度、不会把下一条消息往下挤 -->
+        <div v-if="msg.role === 'user'" class="ap-msg-acts">
+          <span v-if="formatTime(msg.ts)" class="ap-msg-time">{{ formatTime(msg.ts) }}</span>
+          <button
+            v-if="msg.text"
+            class="ap-msg-act"
+            type="button"
+            title="复制这条消息"
+            aria-label="复制这条消息"
+            @click.stop="copyMsgText(msg)"
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+              <rect
+                x="9"
+                y="9"
+                width="11"
+                height="11"
+                rx="2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+              />
+              <path
+                d="M15 6.5v-1a2 2 0 0 0-2-2H5.5a2 2 0 0 0-2 2V13a2 2 0 0 0 2 2h1"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
         <!-- 生成产物铺在气泡外：气泡只有 86% 宽，图片挤在里面看不清 -->
         <div v-if="msg.generating" class="ap-gen is-running">
           <span class="ap-gen-dot" aria-hidden="true" />
@@ -639,11 +687,17 @@
           </div>
           <pre v-for="(text, ti) in res.texts" :key="`t${ti}`" class="ap-gen-text">{{ text }}</pre>
         </div>
-        <!-- 这条回复是哪个技能、哪个模型答的：切换后历史里仍标着当时那个 -->
+        <!-- 这条回复是哪个技能、哪个模型答的：切换后历史里仍标着当时那个。
+             时间跟在后面，悬停整条消息时才露出来 -->
         <div
-          v-if="msg.role === 'assistant' && (msg.model || msg.skill)"
+          v-if="msg.role === 'assistant' && (msg.model || msg.skill || msg.ts)"
           class="ap-msg-model"
-        >{{ [skillNameOf(msg.skill), msg.model].filter(Boolean).join(" · ") }}</div>
+        >
+          <span v-if="msg.model || msg.skill" class="ap-msg-model-name">{{
+            [skillNameOf(msg.skill), msg.model].filter(Boolean).join(" · ")
+          }}</span>
+          <span v-if="formatTime(msg.ts)" class="ap-msg-time">{{ formatTime(msg.ts) }}</span>
+        </div>
       </div>
       </div>
 
@@ -678,6 +732,29 @@
           <div v-if="hoverTurn" class="ap-dot-tip" :style="tipStyle">{{ hoverTurn.text }}</div>
         </Transition>
       </div>
+
+      <!-- 滚上去了：在输入框正上方居中给一个「回到底部」 -->
+      <Transition name="ap-jump">
+        <button
+          v-if="!atBottom"
+          class="ap-jump"
+          type="button"
+          title="回到底部"
+          aria-label="回到底部"
+          @click="jumpToBottom"
+        >
+          <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+            <path
+              d="M12 4v13M6.5 12.5 12 18l5.5-5.5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      </Transition>
     </div>
 
     <!-- 输入区：左下角「+」加文件，右下角是上下文用量 / 模型 / 发送；支持拖拽与粘贴 -->
@@ -1250,6 +1327,16 @@ function confirmRemoveConv() {
   if (id) removeSession(id);
 }
 
+// ---------------------------------------------------------------- 清空消息
+// 清空不可撤销，点一下先在按钮下面弹气泡确认，不直接执行
+const clearOpen = ref(false);
+
+function confirmClear() {
+  clearOpen.value = false;
+  clearMessages();
+  toast("已清空消息");
+}
+
 // ---------------------------------------------------------------- 改名
 // 用时直接在行里改，不改完不落盘：回车或失焦保存，Esc 放弃
 const editingId = ref("");
@@ -1292,6 +1379,8 @@ function onDocPointerDown(event) {
     skillMenuOpen.value = false;
   }
   if (!event.target.closest(".ap-usage") && !event.target.closest(".ap-usage-pop")) usageOpen.value = false;
+  // 清空确认气泡：点到别处就收起（等于放弃这次清空）
+  if (!event.target.closest(".ap-clear-wrap")) clearOpen.value = false;
   // 思考强度气泡是 Teleport 到 body 的，不在 .ap-msw 里，得单独放行
   if (!event.target.closest(".ap-msw") && !event.target.closest(".ap-think-tip")) closeModelMenu();
   if (!event.target.closest(".ap-conv-wrap")) {
@@ -1314,10 +1403,10 @@ const plusOpen = ref(false);
 const MAX_FILES = 6;
 const MAX_IMAGE = 8 * 1024 * 1024; // 单张图 8MB
 const MAX_MEDIA = 64 * 1024 * 1024; // 单个视频 / 音频 64MB
-// 粘贴多长的文本才折成卡片：8 行以上、或 1000 字以上。
+// 粘贴多长的文本才折成卡片：18 行以上、或 2000 字以上。
 // 阈值太低会把「两句话分行写」也收走，太高又拦不住整段日志
-const TEXT_CARD_LINES = 8;
-const TEXT_CARD_CHARS = 1000;
+const TEXT_CARD_LINES = 18;
+const TEXT_CARD_CHARS = 2000;
 
 let attSeq = 0;
 function nextAttId() {
@@ -1920,7 +2009,7 @@ async function send() {
   } catch {
     /* 上报失败不影响提问 */
   }
-  const userMsg = { role: "user", text };
+  const userMsg = { role: "user", text, ts: Date.now() };
   const images = attachments.filter((f) => f.kind === "image").map((f) => f.dataUrl);
   const files = attachments
     .filter((f) => f.kind !== "image")
@@ -1941,6 +2030,8 @@ async function send() {
     reasoning: "",
     error: false,
     streaming: true,
+    // 回复开始的时间：悬停时显示在「技能 · 模型」脚注后面
+    ts: Date.now(),
     // 这次回答用的模型：气泡下方标出来，切换模型后历史里仍能分清是谁答的
     model: currentModel.value,
     // 用的哪个技能：脚注是「技能名 · 模型」
@@ -2614,6 +2705,31 @@ async function copyCode(text) {
   else toast.error("复制失败，请手动选中");
 }
 
+// 悬停操作行里的复制：整条消息的正文（不含 canvas_ops 这类内部块）
+async function copyMsgText(msg) {
+  const ok = await copyText(String(msg.text || ""));
+  if (ok) toast("已复制");
+  else toast.error("复制失败，请手动选中");
+}
+
+// 消息时间：今天只显示时分；昨天 / 更早补上日期，
+// 免得跨天的长对话里一串 17:05 分不清是哪天
+function formatTime(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return "";
+  const date = new Date(n);
+  if (Number.isNaN(date.getTime())) return "";
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const today = new Date();
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(today) - startOfDay(date)) / 86400000);
+  if (days === 0) return `${hh}:${mm}`;
+  if (days === 1) return `昨天 ${hh}:${mm}`;
+  if (date.getFullYear() === today.getFullYear()) return `${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+}
+
 // 气泡里没有任何内容时整块不渲染：只挂了生成产物的助手消息不该留一个空框
 function hasBubble(msg) {
   return !!(
@@ -2834,9 +2950,29 @@ async function stopGenerating(msg) {
   }
 }
 
+// 「回到底部」按钮：离开底部才出现。阈值比轮次高亮的 12px 松一点，
+// 免得滚到离底还有十几像素时按钮还在闪
+const atBottom = ref(true);
+
+function updateAtBottom() {
+  const body = bodyEl.value;
+  if (!body) return;
+  atBottom.value = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+}
+
+function jumpToBottom() {
+  const body = bodyEl.value;
+  if (!body) return;
+  body.scrollTo({ top: body.scrollHeight, behavior: "smooth" });
+}
+
 function scrollToEnd() {
   const el = bodyEl.value;
-  if (el) el.scrollTop = el.scrollHeight;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  // 贴到底了，「回到底部」按钮该收起来；内容还没排好时这里读到的是旧高度，
+  // 后面那次真实的滚动事件会再纠正一次
+  updateAtBottom();
 }
 
 // ---------------------------------------------------------------- 右侧轮次圆点
@@ -2933,7 +3069,10 @@ function jumpToTurn(turn) {
 // 先判「滚到底了」——长对话滚到最底下时，最后一轮的消息顶早就落在屏幕中间，
 // 按「顶边以上最后一条」算是永远轮不到它，高亮会一直停在倒数第 5 颗
 let turnRaf = 0;
+
 function onBodyScroll() {
+  // 按钮状态同步更新，不受下面轮次计算的节流影响
+  updateAtBottom();
   if (turnRaf) return;
   turnRaf = requestAnimationFrame(() => {
     turnRaf = 0;
@@ -3035,6 +3174,12 @@ function onEsc(event) {
   if (skillMenuOpen.value) {
     event.stopPropagation();
     skillMenuOpen.value = false;
+    return;
+  }
+  // 清空确认气泡也先收，别一按 Esc 连面板一起关掉
+  if (clearOpen.value) {
+    event.stopPropagation();
+    clearOpen.value = false;
     return;
   }
   emit("close");
@@ -3411,6 +3556,89 @@ function onEsc(event) {
   background: var(--c-accent-weak);
 }
 
+/* 清空确认气泡：挂在按钮正下方、右对齐，不遮消息区也不用整屏对话框 */
+.ap-clear-wrap {
+  position: relative;
+  display: flex;
+}
+
+.ap-clear-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 6;
+  width: 188px;
+  padding: 9px 10px 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 10px;
+  background: var(--c-surface-3);
+  box-shadow: 0 12px 28px var(--c-shadow);
+  /* 缩放从按钮那一角长出来 */
+  transform-origin: 100% 0;
+}
+
+.ap-clear-pop-title {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.ap-clear-pop-hint {
+  margin: 3px 0 9px;
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ap-clear-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ap-clear-pop-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ap-clear-pop-btn:hover {
+  color: var(--c-text);
+  border-color: var(--c-line-strong);
+}
+
+.ap-clear-pop-btn.is-danger {
+  color: var(--c-danger);
+  border-color: var(--c-danger);
+}
+
+.ap-clear-pop-btn.is-danger:hover {
+  background: var(--c-danger);
+  color: var(--c-surface);
+}
+
+/* 气泡从按钮下方落下来（和 .ap-pop 的向上浮区分开） */
+.ap-drop-enter-active,
+.ap-drop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-drop-enter-from,
+.ap-drop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.96);
+}
+
 
 /* 思考过程：折叠区，弱化展示 */
 .ap-think {
@@ -3642,6 +3870,47 @@ function onEsc(event) {
   display: flex;
 }
 
+/* 回到底部：贴在输入框上方居中，滚上去了才出现。
+   用 margin 做水平居中，transform 留给进出动画（translateX 会被覆盖） */
+.ap-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  margin-left: -13px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 55%, transparent);
+  border-radius: 50%;
+  /* 底色用不透明的 surface 掺一点强调色：浮在正文上也不会透字，
+     又能一眼看出是「高亮」的那个 */
+  background: color-mix(in srgb, var(--c-accent) 14%, var(--c-surface-3));
+  color: var(--c-accent);
+  cursor: pointer;
+  box-shadow: 0 6px 18px var(--c-shadow);
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.ap-jump:hover {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: var(--c-surface);
+}
+
+.ap-jump-enter-active,
+.ap-jump-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-jump-enter-from,
+.ap-jump-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.9);
+}
+
 .ap-body {
   flex: 1;
   min-width: 0;
@@ -3650,8 +3919,10 @@ function onEsc(event) {
   display: flex;
   flex-direction: column;
   /* 一问一答之间留出呼吸：气泡本身不加高，靠消息间距拉开，
-     上一条回复（含脚注）和用户气泡、用户气泡和下一条回复都隔开 */
-  gap: 20px;
+     上一条回复（含脚注）和用户气泡、用户气泡和下一条回复都隔开。
+     28px 也是给用户消息的悬停操作行留的位置——那一行挂在气泡下沿 3px 处、
+     高 20px，20px 间距时会压到下一条消息上 */
+  gap: 28px;
 }
 
 /* 右侧轮次圆点：一列小点，宽度只占消息区的内边距（12px），不压住气泡。
@@ -3823,6 +4094,8 @@ function onEsc(event) {
 
 .ap-msg {
   display: flex;
+  /* 用户消息的操作行绝对定位挂在气泡下沿，靠它当定位参照 */
+  position: relative;
 }
 
 .ap-msg.is-user {
@@ -4934,6 +5207,84 @@ function onEsc(event) {
   color: var(--c-muted);
   font-size: 10.5px;
   letter-spacing: 0.02em;
+  /* 时间跟在模型名后面同一行 */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 用户消息的操作行：时间 + 复制按钮，挂在气泡下沿，悬停整条消息才出现 */
+.ap-msg-acts {
+  position: absolute;
+  top: calc(100% + 3px);
+  right: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  /* 隐藏时点不到，免得挡住下一条消息 */
+  pointer-events: none;
+  transition: opacity 0.12s;
+  /* 热区（::after）是 .ap-msg 的最后一个子元素，默认会画在这一行上面、
+     把复制按钮的点击吞掉；提一层让它压在热区之上 */
+  z-index: 1;
+}
+
+/* 悬停热区：气泡下面那一带（放时间和复制按钮的地方）也算进 hover 范围。
+   .ap-msg 的高度只到气泡底部，操作行在它外面 —— 没有这层垫子时，
+   鼠标从气泡往下挪 3px 就掉出 .ap-msg，操作行瞬间隐藏，根本点不到复制。
+   绝对定位，不占布局高度，也不会挡住下一条消息（离它还有 2px） */
+.ap-msg.is-user::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 26px;
+}
+
+.ap-msg:hover .ap-msg-acts,
+.ap-msg-acts:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ap-msg-act {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.ap-msg-act:hover {
+  background: var(--c-hover);
+  color: var(--c-text);
+}
+
+/* 消息时间：用户那条在操作行里，助手那条跟在「技能 · 模型」后面 */
+.ap-msg-time {
+  color: var(--c-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* 助手脚注里的时间平时不显示，悬停整条消息才露出来，
+   不抢「技能 · 模型」的注意力 */
+.ap-msg-model .ap-msg-time {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.ap-msg:hover .ap-msg-model .ap-msg-time {
+  opacity: 1;
 }
 
 /* 用量浮层：贴着用量条正上方展开（left:50% 对准它的中点，再用负 margin 拉回半个宽度）。

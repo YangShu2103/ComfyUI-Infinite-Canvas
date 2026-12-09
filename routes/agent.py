@@ -173,6 +173,12 @@ async def save_session(request):
                 entry["files"] = kept
         if item.get("error"):
             entry["error"] = True
+        # 消息时间（毫秒时间戳，前端悬停气泡时显示）。老消息没有这个字段就跳过，
+        # 界面上按「没有时间」处理，不拿会话的 updated 冒充。
+        # 布尔是 int 的子类，得单独排掉，否则 True 会变成一个 1970 年的时间
+        ts = item.get("ts")
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0:
+            entry["ts"] = int(ts)
         # 助手这条回复是哪个模型答的：切换模型后历史上仍要标出当时的模型
         if item.get("model"):
             entry["model"] = str(item.get("model"))[:120]

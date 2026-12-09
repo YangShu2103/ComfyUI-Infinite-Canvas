@@ -295,6 +295,11 @@ export function resultsFromRefs(results) {
 // 正在进行的请求：面板卸载时不中断它，重新打开还能看到流式续写
 let controller = null;
 
+// 用户主动清空了消息、但空列表还没写回服务端。
+// flushMessages 平时遇到空列表直接跳过（那是「还没开始聊」），
+// 只有这个标记为 true 时才把空列表 PUT 上去，否则刷新一次旧消息又回来了
+let emptyDirty = false;
+
 export function abortStream() {
   controller?.abort();
   controller = null;
@@ -380,6 +385,8 @@ export async function switchSession(id, force = false) {
         text: m.text || "",
         images: m.images || [],
         error: !!m.error,
+        // 消息时间（毫秒时间戳）：悬停气泡时显示。老数据没有就是 0，界面上不显示
+        ts: Number(m.ts) || 0,
         // 助手回复当时用的模型名：切换模型后历史里仍标着原来的
         model: m.model || "",
         // 这条回复当时用的技能：脚注上「技能名 · 模型」
@@ -504,9 +511,12 @@ export async function removeSession(id) {
 
 /** 当前消息落盘：没有 id 就先建会话 */
 export async function flushMessages() {
-  if (!messages.value.length) return;
   // 历史没读回来就落盘 = 用残缺列表覆盖服务端记录，直接跳过
   if (!messagesLoaded.value) return;
+  // 空列表通常代表「还没开始聊」，没什么可存；
+  // 但用户主动清空（clearMessages）时要把空列表写回去，否则刷新时服务端那份旧记录会把消息顶回来。
+  // 没有 currentId 就更不用管：清空前本来就没往服务端存过东西，别凭空建一个空会话
+  if (!messages.value.length && !(emptyDirty && currentId.value)) return;
   const body = {
     // 会话记住当前连接 / 模型 / 思考强度：换设备或刷新后仍接着上次的选择
     provider: currentProvider.value,
@@ -527,6 +537,9 @@ export async function flushMessages() {
       )
       .map((m) => {
         const item = { role: m.role, text: m.text, images: m.images, error: m.error };
+        // 消息时间（毫秒）：悬停气泡时显示。老消息没有 ts 就不写这个字段
+        const ts = Number(m.ts) || 0;
+        if (ts > 0) item.ts = ts;
         // 附件落盘：视频 / 音频只存引用（文件名 + kind + {filename, subfolder, type}）；
         // 粘贴的长文本没有文件实体，正文得一起存，否则刷新后卡片还在、内容丢了
         if (m.files && m.files.length) {
@@ -578,6 +591,8 @@ export async function flushMessages() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    // 空列表已经写回去了，下次不必再为「清空」跑一趟
+    emptyDirty = false;
     await loadSessions();
   } catch {
     /* 落盘失败不打断对话 */
@@ -588,5 +603,7 @@ export function clearMessages() {
   abortStream();
   messages.value = [];
   clearComposer();
+  // 标记「这次空列表是用户主动清空的」，让 flushMessages 别把它当成「还没开始聊」跳过
+  emptyDirty = true;
   flushMessages();
 }

@@ -2266,30 +2266,27 @@ export function useGraph() {
   window.addEventListener("keydown", onPackKey);
 
   // Vue Flow 自带的 Backspace / Delete 删除节点不走这里，先抢在它之前存一份快照，
-  // 这样键盘删除也能撤销（监听顺序上我们比 VueFlow 组件先注册）
+  // 这样键盘删除也能撤销。
+  // 必须挂在 document 的 capture 阶段：Vue Flow 的删除键监听在 document 冒泡阶段，
+  // 而且它会 e.preventDefault()（目标不是 BUTTON / A 时），挂到 window 冒泡上会被
+  // defaultPrevented 直接挡掉 —— 快照永远存不下来，删除也就撤不回去。
+  // 顺带把「面板 / 弹窗里按删除键」一起截住：Vue Flow 的守卫只看 event.target
+  // （isInputDOMNode），在面板里选中文字按 Backspace 会把选中的画布节点删掉。
   function onDeleteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target) || hasForeignSelection()) return;
+    // 输入框里的删除键照常（否则面板输入框里删不了字），也不用管画布
+    if (isTypingTarget(event.target)) return;
     if (matchShortcut(event, "canvas") !== "canvas.delete") return;
+    // 焦点在面板 / 参数面板 / 弹窗里，或画布外还有文本选区：这次按键不该动画布
+    if (hasForeignSelection() || isUiSurface(event.target)) {
+      event.stopPropagation();
+      return;
+    }
     const selected = flow.getSelectedNodes?.value || [];
     if (!selected.length) return;
     captureUndo(true);
   }
-  window.addEventListener("keydown", onDeleteKey);
-
-  // Vue Flow 的删除键监听挂在 document 上，守卫同样只看 event.target（isInputDOMNode），
-  // 所以「在面板里选中文字按 Backspace」会把选中的画布节点删掉。
-  // 在 capture 阶段先把这次按键截住，让它冒不到 Vue Flow 的监听。
-  // 输入框里的删除键直接放行，否则面板输入框里删不了字
-  function onDeleteKeyGuard(event) {
-    if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target)) return;
-    if (matchShortcut(event, "canvas") !== "canvas.delete") return;
-    // 焦点还在面板里（点了面板但没选字）也一并拦住：这时候按删除键不该动画布
-    if (!hasForeignSelection() && !isUiSurface(event.target)) return;
-    event.stopPropagation();
-  }
-  document.addEventListener("keydown", onDeleteKeyGuard, true);
+  document.addEventListener("keydown", onDeleteKey, true);
 
   // 按住 Shift 拖动节点：节点本体不动，跟手的是一个"素材影子"；
   // 影子落到时间轴 / 预处理节点上时高亮对方，松手把素材加进去。

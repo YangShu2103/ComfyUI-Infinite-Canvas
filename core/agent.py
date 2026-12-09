@@ -1,7 +1,8 @@
 """AI 助手会话存储：agent_sessions/ 下的 JSON，每个会话一个文件。
 
-会话结构：{id, name, created, updated, messages: [{role, text, images?, error?}]}
+会话结构：{id, name, created, updated, messages: [{role, text, ts?, images?, error?}]}
 messages 里 images 是附件列表（图片为 data URL，视频/其他文件存素材库引用）。
+ts 是消息时间（毫秒时间戳，前端悬停气泡时显示），老数据没有这个字段。
 """
 
 import json
