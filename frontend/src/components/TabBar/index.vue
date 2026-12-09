@@ -1,7 +1,6 @@
 <template>
   <div class="tabbar-row">
-    <!-- Agent 入口：挂在工具栏左侧。绝对定位是为了不影响工具栏本身的居中，
-         同时躲开右侧那排面板（它们从右边滑出，会盖住工具栏右端） -->
+    <!-- Agent 入口：挂在工具栏右侧。绝对定位是为了不影响工具栏本身的居中 -->
     <div class="agent-slot">
       <button
         class="agent-fab"
@@ -194,8 +193,8 @@ const keyword = ref("");
 
 .agent-slot {
   position: absolute;
-  /* 挂在工具栏左边 8px 处，垂直居中 */
-  right: calc(100% + 8px);
+  /* 挂在工具栏右边 8px 处，垂直居中 */
+  left: calc(100% + 8px);
   top: 50%;
   transform: translateY(-50%);
 }

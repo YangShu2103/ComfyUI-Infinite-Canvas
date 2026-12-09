@@ -124,27 +124,26 @@
       </div>
       <div class="ap-head-actions">
         <button
-          class="ap-icon"
-          type="button"
-          title="新建对话"
-          aria-label="新建对话"
-          @click="startNewSession"
-        >
-          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button
           v-if="messages.length"
           class="ap-icon"
           type="button"
-          title="清空对话"
-          aria-label="清空对话"
+          title="清空消息"
+          aria-label="清空消息"
           @click="clearMessages"
         >
+          <!-- 橡皮擦而不是垃圾桶：这里只清掉当前对话的消息，对话本身还在列表里，
+               用垃圾桶会让人以为要点「删除这条对话」 -->
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
             <path
-              d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6.5 7l1 12a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12M10 11v6M14 11v6"
+              d="M7 21 2.7 16.7c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M22 21H7M5 11l9 9"
               fill="none"
               stroke="currentColor"
               stroke-width="1.7"
@@ -450,7 +449,46 @@
           <span v-if="msg.streaming && !msg.text && !msg.reasoning" class="ap-typing" aria-label="生成中">
             <i /><i /><i />
           </span>
-          <span v-if="displayText(msg)" v-text="displayText(msg)" />
+          <!-- 正文：普通段落直接铺在面板上；``` 围栏渲染成代码块（语言标签 + 复制） -->
+          <template v-if="msg.role === 'assistant'">
+            <template v-for="(part, pi) in msgParts(msg)" :key="pi">
+              <div v-if="part.kind === 'code'" class="ap-code">
+                <div class="ap-code-head">
+                  <span class="ap-code-lang">{{ part.lang || "text" }}</span>
+                  <button
+                    class="ap-code-copy"
+                    type="button"
+                    title="复制"
+                    aria-label="复制这段文本"
+                    @click="copyCode(part.text)"
+                  >
+                    <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+                      <rect
+                        x="9"
+                        y="9"
+                        width="11"
+                        height="11"
+                        rx="2"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                      />
+                      <path
+                        d="M15 6.5v-1a2 2 0 0 0-2-2H5.5a2 2 0 0 0-2 2V13a2 2 0 0 0 2 2h1"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+                <pre class="ap-code-body">{{ part.text }}</pre>
+              </div>
+              <span v-else class="ap-plain" v-text="part.text" />
+            </template>
+          </template>
+          <span v-else-if="displayText(msg)" v-text="displayText(msg)" />
           <!-- 工具调用轨迹：读类工具静默执行，点开能看到它这次实际拿到的内容 -->
           <div v-if="msg.toolTrace && msg.toolTrace.length" class="ap-trace">
             <button
@@ -532,6 +570,15 @@
             </span>
             <span class="ap-gen-note">出图几十秒、视频几分钟，先别关面板</span>
           </div>
+          <button
+            class="ap-gen-stop"
+            type="button"
+            :disabled="msg.stopping"
+            title="中断这个任务"
+            @click="stopGenerating(msg)"
+          >
+            {{ msg.stopping ? "中断中…" : "中断" }}
+          </button>
         </div>
         <div v-for="(res, ri) in msg.results || []" :key="`res-${ri}`" class="ap-gen">
           <div class="ap-gen-head">
@@ -1903,6 +1950,8 @@ async function send() {
     pendingOps: [],
     // 正在跑的工作流（generate 工具）：{name, args}
     generating: null,
+    // 点了「中断」正在等后端响应：按钮变「中断中…」，防重复点
+    stopping: false,
     // 生成产物：[{workflow, items: [{url, thumbUrl, name, kind}], texts: [], refs: []}]
     results: [],
   });
@@ -2017,12 +2066,18 @@ async function send() {
             reply.results.push(makeResult(obj.result));
             nextTick(scrollToEnd);
           }
-          // 生成失败（工作流报错、超时、没有产物）/ 找不到素材
+          // 生成失败（工作流报错、超时、没有产物）/ 找不到素材 / 用户中断
           if (obj.tool_fail) {
             reply.generating = null;
-            reply.error = true;
-            const prefix = obj.tool_fail.name === "generate" ? "生成失败：" : "";
-            reply.text = reply.text || `${prefix}${obj.tool_fail.error}`;
+            reply.stopping = false;
+            if (obj.tool_fail.cancelled) {
+              // 主动中断不是错误：不标红，只留一句说明
+              reply.text = reply.text || "（已中断生成）";
+            } else {
+              reply.error = true;
+              const prefix = obj.tool_fail.name === "generate" ? "生成失败：" : "";
+              reply.text = reply.text || `${prefix}${obj.tool_fail.error}`;
+            }
             nextTick(scrollToEnd);
           }
         }
@@ -2480,6 +2535,85 @@ function displayText(msg) {
   return (msg.text || "").replace(OPS_RE, "").trim();
 }
 
+// ---------------------------------------------------------------- 正文分片
+// ```lang ... ``` 渲染成带语言标签和复制按钮的代码块，其余按原样铺开。
+// 提示词这类内容用户要整段复制走，包在普通段落里只能手动框选
+const CODE_FENCE_RE = /```([^\n`]*)\n?([\s\S]*?)```/g;
+
+function msgParts(msg) {
+  const text = displayText(msg) || "";
+  if (!text) return [];
+  const parts = [];
+  let last = 0;
+  CODE_FENCE_RE.lastIndex = 0;
+  let hit;
+  while ((hit = CODE_FENCE_RE.exec(text)) !== null) {
+    const before = text.slice(last, hit.index).replace(/^\n+|\n+$/g, "");
+    if (before) parts.push({ kind: "text", text: before });
+    parts.push({
+      kind: "code",
+      lang: (hit[1] || "").trim().slice(0, 16),
+      text: hit[2].replace(/\n$/, ""),
+    });
+    last = hit.index + hit[0].length;
+  }
+  let rest = text.slice(last);
+  // 流式期间围栏还没闭合：先把后半段当代码块显示，
+  // 否则会先铺成普通文字、等 ``` 落下来再整块跳成代码块
+  const open = rest.lastIndexOf("```");
+  if (open >= 0) {
+    const head = rest.slice(0, open).replace(/^\n+|\n+$/g, "");
+    if (head) parts.push({ kind: "text", text: head });
+    const after = rest.slice(open + 3);
+    const nl = after.indexOf("\n");
+    parts.push({
+      kind: "code",
+      lang: (nl >= 0 ? after.slice(0, nl) : after).trim().slice(0, 16),
+      text: nl >= 0 ? after.slice(nl + 1) : "",
+    });
+  } else {
+    rest = rest.replace(/^\n+|\n+$/g, "");
+    if (rest) parts.push({ kind: "text", text: rest });
+  }
+  return parts;
+}
+
+// 复制：navigator.clipboard 只在 secure context 存在，
+// 用 http://192.168.x.x:8188 打开 ComfyUI 时是 undefined，得退回隐藏 textarea
+async function copyText(value) {
+  const text = String(value || "");
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 权限被拒 / 非安全上下文：走下面的兜底 */
+  }
+  const el = document.createElement("textarea");
+  el.value = text;
+  el.setAttribute("readonly", "");
+  el.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0;";
+  document.body.appendChild(el);
+  el.select();
+  el.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  el.remove();
+  return ok;
+}
+
+async function copyCode(text) {
+  const ok = await copyText(text);
+  if (ok) toast("已复制");
+  else toast.error("复制失败，请手动选中");
+}
+
 // 气泡里没有任何内容时整块不渲染：只挂了生成产物的助手消息不该留一个空框
 function hasBubble(msg) {
   return !!(
@@ -2657,9 +2791,47 @@ function fitFieldValue(field, value) {
 }
 
 function stopStream() {
+  // 先让后端把正在跑的工作流中断掉，再断 SSE：
+  // 只断流的话 ComfyUI 里那个任务会继续跑到结束，白烧显卡
+  fetch("/infinite_canvas/api/agent/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ canvas: graph.canvasIdOf?.() || "" }),
+  }).catch(() => {
+    /* 后端没连上也要断流 */
+  });
+  // 流断了就收不到 tool_fail，「正在跑」得自己收掉，否则会一直挂在那儿
+  const last = messages.value[messages.value.length - 1];
+  if (last && last.role === "assistant") last.generating = null;
   // 必须用模块级的句柄：面板收起会卸载组件，再打开时本地的 controller 已经是 null，
   // 只有 useAgent 里那份还指着真正在跑的请求
   abortStream();
+}
+
+// 任务卡上的「中断」：只停当前这个工作流，对话继续
+async function stopGenerating(msg) {
+  if (!msg.generating || msg.stopping) return;
+  msg.stopping = true;
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ canvas: graph.canvasIdOf?.() || "" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.action === "idle") {
+      // 任务其实已经跑完了，只是结果还没推下来：等 SSE 推 result，别把卡片清早了
+      msg.stopping = false;
+      return;
+    }
+    msg.generating = null;
+    // 复位：同一条消息后面再跑生成时，按钮不能还停在「中断中…」
+    msg.stopping = false;
+    toast("已中断");
+  } catch {
+    msg.stopping = false;
+    toast.error("中断失败，请重试");
+  }
 }
 
 function scrollToEnd() {
@@ -2872,8 +3044,8 @@ function onEsc(event) {
 <style scoped>
 .agent-panel {
   position: absolute;
-  /* 贴左侧通栏：入口在工具栏左边，面板也从左边出来；
-     右边留给「快捷键 / 提示词 / 资产库 / 日志」，两边不再抢位置 */
+  /* 贴左侧通栏：面板从左边出来，右边留给「快捷键 / 提示词 / 资产库 / 日志」，
+     两边不再抢位置 */
   left: 12px;
   top: 12px;
   bottom: 12px;
@@ -3477,7 +3649,9 @@ function onEsc(event) {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* 一问一答之间留出呼吸：气泡本身不加高，靠消息间距拉开，
+     上一条回复（含脚注）和用户气泡、用户气泡和下一条回复都隔开 */
+  gap: 20px;
 }
 
 /* 右侧轮次圆点：一列小点，宽度只占消息区的内边距（12px），不压住气泡。
@@ -3675,12 +3849,97 @@ function onEsc(event) {
   word-break: break-word;
 }
 
-/* 助手回复拉满面板宽度：里面还会挂确认卡、工具轨迹和产物，
-   按 86% 收着的话右边会空出一条，卡片也被挤窄 */
+/* 助手回复不套底色：正文直接铺在面板上（读起来像文档），
+   只有代码块 / 产物 / 确认卡这些「特殊内容」才各自带框。
+   拉满宽度是因为里面还要挂工具轨迹和卡片，按 86% 收着右边会空出一条 */
 .ap-msg.is-assistant .ap-bubble {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* 出错仍要显眼：留一块淡红底，不然错误信息混在正文里看不出来 */
+.ap-msg.is-assistant .ap-bubble.is-error {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--c-danger) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-danger) 10%, transparent);
+}
+
+/* 普通段落：保留原文换行，段落之间用外边距隔开 */
+.ap-plain {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 代码块：语言标签 + 复制按钮 + 等宽正文。
+   提示词这类内容整段要复制走，包在正文里只能手动框选 */
+.ap-code {
+  margin: 8px 0;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-inset);
+  overflow: hidden;
+}
+
+.ap-code-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--c-text) 7%, transparent);
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.ap-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+
+.ap-code-copy {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.ap-code-copy:hover {
+  background: color-mix(in srgb, var(--c-text) 10%, transparent);
+  color: var(--c-text);
+}
+
+.ap-code-body {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--c-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 长提示词（几千字）不把整段对话顶出屏幕，框内滚动，复制走按钮 */
+  max-height: 420px;
+  overflow: auto;
 }
 
 /* 用户消息：中性灰底，不套主题色——黄色底上正文发灰、附件卡片和底色糊成一片，
@@ -3700,7 +3959,7 @@ function onEsc(event) {
 /* ------------------------------------------------------------ 生成产物 */
 .ap-gen {
   width: 100%;
-  margin-top: 8px;
+  margin-top: 10px;
   padding: 8px;
   border: 1px solid var(--c-line);
   border-radius: 10px;
@@ -3721,6 +3980,33 @@ function onEsc(event) {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  /* 占满剩余宽度，中断按钮才会被推到最右边 */
+  flex: 1;
+}
+
+/* 运行中的任务卡：右侧「中断」，只停这个工作流，对话继续 */
+.ap-gen-stop {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+
+.ap-gen-stop:hover:not(:disabled) {
+  color: var(--c-danger);
+  border-color: color-mix(in srgb, var(--c-danger) 55%, transparent);
+}
+
+.ap-gen-stop:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .ap-gen-dot {

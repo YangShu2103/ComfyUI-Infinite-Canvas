@@ -9,6 +9,7 @@ from ..core.settings import _load_settings, _save_settings
 from ..core import secret as _secret
 from ..core import agent_tools as _agent_tools
 from ..core import skills as _skills
+from ..core.comfy import _abort_prompt, _comfy_base
 from ..core.agent import (
     _list_sessions,
     _load_session,
@@ -337,18 +338,6 @@ def _config_payload():
     后端凭 enc:v1: 前缀认出「这是自己的密文」而保持原样。前端手里永远没有明文 key。
     """
     agent = _load_settings().get("agent", {})
-    providers = []
-    changed = False
-    for provider in agent.get("providers") or []:
-        provider = dict(provider)
-        key = str(provider.get("api_key") or "")
-        # 升级前的明文 key：第一次读出来时加密落盘，只做一次
-        if key and not _secret.is_secret(key):
-            provider["api_key"] = _secret.encrypt_secret(key)
-            changed = True
-        providers.append(provider)
-    if changed:
-        _save_settings(agent={"providers": providers, "default": agent.get("default") or {}})
     return {
         "providers": [
             {
@@ -373,7 +362,7 @@ def _config_payload():
                 "thinking_default": provider.get("thinking_default", ""),
                 "has_key": bool(provider.get("api_key")),
             }
-            for provider in providers
+            for provider in (agent.get("providers") or [])
         ],
         "default": dict(agent.get("default") or {}),
     }
@@ -381,26 +370,6 @@ def _config_payload():
 
 async def get_agent_config(request):
     return web.json_response(_config_payload())
-
-
-def _legacy_provider(payload, agent, stored):
-    """旧前端（浏览器缓存里的 dist）只会发一套扁平配置：并进当前默认连接。
-
-    不这样兜底的话，一个旧页面点保存就会把用户的多个连接冲掉。
-    """
-    fields = {"name", "base_url", "model", "api_key", "thinking", "vision",
-              "context_turns", "context_tokens"}
-    if not fields & set(payload):
-        return None
-    provider_id = str((agent.get("default") or {}).get("provider") or "")
-    provider = dict(stored.get(provider_id) or {})
-    if not provider:
-        providers = agent.get("providers") or []
-        provider = dict(providers[0]) if providers else {"id": "default"}
-    for field in fields:
-        if field in payload:
-            provider[field] = payload.get(field)
-    return provider
 
 
 async def save_agent_config(request):
@@ -413,14 +382,9 @@ async def save_agent_config(request):
     agent = _load_settings().get("agent", {})
     stored = {provider["id"]: provider for provider in agent.get("providers") or []}
     items = payload.get("providers")
-    if isinstance(items, list):
-        default = payload.get("default") if isinstance(payload.get("default"), dict) else {}
-    else:
-        legacy = _legacy_provider(payload, agent, stored)
-        if legacy is None:
-            return web.json_response({"error": "缺少 providers"}, status=400)
-        items = [legacy]
-        default = {"provider": legacy.get("id"), "model": str(payload.get("model") or "")}
+    if not isinstance(items, list):
+        return web.json_response({"error": "缺少 providers"}, status=400)
+    default = payload.get("default") if isinstance(payload.get("default"), dict) else {}
     providers = []
     for index, item in enumerate(items[:20]):
         if not isinstance(item, dict):
@@ -959,6 +923,36 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
     return messages
 
 
+async def stop_agent_task(request):
+    """中断这张画布上正在跑的生成任务。
+
+    「停止对话」和任务卡上的「中断」都打这个接口：
+    1. 先置 cancel，让工具循环里的 _wait_outputs 立刻退出（不用等 ComfyUI 更新队列状态）
+    2. 再按 prompt_id 去 ComfyUI 队列删 / 打断，真正把显卡上的任务停掉
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    canvas = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
+    turn = _agent_tools.turn_for(canvas)
+    prompt_id = str((turn or {}).get("prompt_id") or "")
+    if not prompt_id:
+        # 没有正在跑的任务：可能刚跑完、还在等模型回话，前端按本地状态清理即可
+        return web.json_response({"action": "idle"})
+    turn["cancel"].set()
+    origin = _comfy_base(request)
+    try:
+        async with aiohttp.ClientSession() as session:
+            action = await _abort_prompt(session, origin, prompt_id)
+    except aiohttp.ClientError as exc:
+        # ComfyUI 连不上也要让后端停止等待，至少对话能立刻结束
+        return web.json_response({"action": "cancel-only", "note": str(exc)})
+    return web.json_response({"action": action, "prompt_id": prompt_id})
+
+
 async def agent_chat(request):
     """SSE 流式工具循环：模型可调用画布工具，读类后端直接执行，写类经前端确认后执行。
 
@@ -1053,6 +1047,9 @@ async def agent_chat(request):
     # 本次请求自己注册的等待键：断连时只清这些，
     # 不能 clear() 全局——另一个标签页可能正等着它自己的确认卡
     mine = set()
+    # 本次对话的回合：生成任务会把自己的 prompt_id 登记进来，
+    # 前端点「中断 / 停止」时靠它定位 ComfyUI 里那个任务
+    turn = _agent_tools.begin_turn(canvas_id)
     timeout = aiohttp.ClientTimeout(sock_connect=15, sock_read=180)
     # 思考模式是模型级开关：只有这个模型被标记过才发 enable_thinking，
     # 没标记 = 一个参数都不带，完全走上游模型自己的默认行为
@@ -1267,7 +1264,7 @@ async def agent_chat(request):
                         stop_ping = asyncio.Event()
                         pinger = asyncio.create_task(_keepalive(resp, stop_ping))
                         try:
-                            ok, payload = await _agent_tools.exec_generate(args, request)
+                            ok, payload = await _agent_tools.exec_generate(args, request, turn=turn)
                         finally:
                             stop_ping.set()
                             pinger.cancel()
@@ -1310,6 +1307,8 @@ async def agent_chat(request):
                                             "id": call_id,
                                             "name": name,
                                             "error": error_text,
+                                            # 用户主动中断：前端显示「已中断」，不标红
+                                            "cancelled": bool(payload.get("cancelled")),
                                         }
                                     }
                                 )
@@ -1393,6 +1392,8 @@ async def agent_chat(request):
             await resp.write(sse({"error": f"请求 AI 服务失败: {exc}"}))
         except Exception:
             pass
+    finally:
+        _agent_tools.end_turn(turn)
     await resp.write_eof()
     return resp
 

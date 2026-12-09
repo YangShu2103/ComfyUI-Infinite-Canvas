@@ -102,19 +102,12 @@ def _clean_provider(raw, index=0):
     if not isinstance(raw, dict):
         return None
     models = _clean_models(raw.get("models"))
-    # 旧版本只有单个 model 字段：迁进来补成列表第一项，不丢原来选的模型
-    legacy = str(raw.get("model") or "").strip()[:120]
-    if legacy and legacy not in models:
-        models.insert(0, legacy)
     provider_id = str(raw.get("id") or "").strip()[:40] or f"p{index + 1}"
     name = str(raw.get("name") or "").strip()[:40]
-    # 思考模式：老配置只有连接级 thinking 布尔，升级时摊到这个连接下的所有模型，
-    # 行为和原来完全一致；之后由用户在模型上逐个开 / 关
+    # 思考模式是模型级的：只有列在这里的模型才发 thinking_param
     thinking_models = raw.get("thinking_models")
     if isinstance(thinking_models, list):
         thinking_models = [item for item in _clean_models(thinking_models) if item in models]
-    elif raw.get("thinking"):
-        thinking_models = list(models)
     else:
         thinking_models = []
     # 思考参数名 / 可选值：默认值必须落在可选值里，否则退回第一个
@@ -147,12 +140,7 @@ def _clean_provider(raw, index=0):
 
 
 def _clean_agent(raw):
-    """规范化成 {providers: [...], default: {provider, model}}。
-
-    旧版本存的是一份扁平配置（base_url / api_key / model / thinking …），
-    这里把它当成一个 id=default 的连接读出来：密文原样保留，
-    升级不丢 key，用户也不用把 key 再填一遍。
-    """
+    """规范化成 {providers: [...], default: {provider, model}}。"""
     providers = []
     items = raw.get("providers") if isinstance(raw, dict) else None
     if isinstance(items, list):
@@ -164,10 +152,6 @@ def _clean_agent(raw):
             if any(exist["id"] == provider["id"] for exist in providers):
                 provider["id"] = f"{provider['id']}-{index + 1}"
             providers.append(provider)
-    elif isinstance(raw, dict) and raw:
-        legacy = _clean_provider(dict(raw, id="default"), 0)
-        if legacy and (legacy["base_url"] or legacy["api_key"] or legacy["models"]):
-            providers.append(legacy)
     if not providers:
         providers = [dict(_AGENT_DEFAULT_PROVIDER, models=list(_AGENT_DEFAULT_PROVIDER["models"]))]
     wanted = raw.get("default") if isinstance(raw, dict) else None

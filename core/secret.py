@@ -101,12 +101,13 @@ def encrypt_secret(plain):
 
 
 def decrypt_secret(value):
-    """密文 -> 明文。历史明文原样返回；密文损坏 / 换了 secret.key 返回空串。"""
+    """密文 -> 明文。不是密文的值原样返回（手写的明文 key 仍能用）；
+    密文损坏 / 换了 secret.key 返回空串。"""
     text = str(value or "")
     if not text:
         return ""
     if not is_secret(text):
-        # 兼容升级前存的明文 key
+        # 手写的明文 key：原样用，不报错
         return text
 
     try:

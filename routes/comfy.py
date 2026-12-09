@@ -15,6 +15,7 @@ from ..core.media import (
 )
 from ..core.comfy import (
     _NODE_INPUTS_CACHE,
+    _abort_prompt,
     _collect_outputs,
     _collect_texts,
     _comfy_base,
@@ -194,18 +195,9 @@ async def abort_prompt(request):
     origin = _comfy_base(request)
     try:
         async with aiohttp.ClientSession() as session:
-            state = await _queue_state(session, origin, prompt_id)
-            if state and state.get("status") == "queued":
-                async with session.post(
-                    f"{origin}/queue", json={"delete": [prompt_id]}
-                ) as response:
-                    await response.read()
-                return web.json_response({"action": "dequeued"})
-            if state and state.get("status") == "running":
-                # /interrupt 作用于当前正在执行的任务，上面已确认就是它
-                async with session.post(f"{origin}/interrupt") as response:
-                    await response.read()
-                return web.json_response({"action": "interrupted"})
+            action = await _abort_prompt(session, origin, prompt_id)
+            if action != "finished":
+                return web.json_response({"action": action})
     except aiohttp.ClientError as exc:
         return web.json_response({"error": f"连接 ComfyUI 失败: {exc}"}, status=502)
 

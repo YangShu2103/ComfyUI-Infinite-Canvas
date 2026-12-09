@@ -8,6 +8,7 @@
 模型返回 tool_calls → 读类直接执行、写类挂起等前端 → 结果塞回 messages → 再调模型。
 """
 
+import asyncio
 import json
 import os
 
@@ -22,6 +23,30 @@ _snapshot_getter = None
 def set_snapshot_getter(fn):
     global _snapshot_getter
     _snapshot_getter = fn
+
+
+# ---------------------------------------------------------------- 正在跑的生成任务
+# canvas id -> {"canvas", "prompt_id", "cancel"}
+# 前端点「中断」/「停止对话」时，靠它找到 ComfyUI 里那个 prompt_id 并取消等待。
+# 同一张画布同一时刻只记一个任务：对话是串行的，并发覆盖可以接受
+_RUNNING = {}
+
+
+def begin_turn(canvas=""):
+    """每次对话请求开始时调用：登记一个可取消的回合"""
+    turn = {"canvas": str(canvas or ""), "prompt_id": "", "cancel": asyncio.Event()}
+    _RUNNING[turn["canvas"]] = turn
+    return turn
+
+
+def end_turn(turn):
+    """请求结束（正常 / 异常 / 前端断开）时注销"""
+    if turn is not None:
+        _RUNNING.pop(turn.get("canvas", ""), None)
+
+
+def turn_for(canvas=""):
+    return _RUNNING.get(str(canvas or ""))
 
 # 工具循环上限：防止模型失控连续调用
 MAX_TOOL_ROUNDS = 8
@@ -712,8 +737,12 @@ def _pick_prompt_field(fields):
     return None
 
 
-async def exec_generate(args, request, timeout_default=600):
-    """跑一次工作流，返回 (ok, result)。result 里带 images / texts 供前端展示。"""
+async def exec_generate(args, request, timeout_default=600, turn=None):
+    """跑一次工作流，返回 (ok, result)。result 里带 images / texts 供前端展示。
+
+    turn 是本次对话的回合对象：提交后把 prompt_id 登记进去，
+    前端点中断时才能定位到队列里这个任务；等待期间也靠它的 cancel 提前退出。
+    """
     import aiohttp
 
     from .comfy import _comfy_base, _collect_outputs, _collect_texts, _prompt_error, _wait_outputs
@@ -775,16 +804,34 @@ async def exec_generate(args, request, timeout_default=600):
                 prompt_id = (body or {}).get("prompt_id")
             if not prompt_id:
                 return False, {"error": "ComfyUI 未返回任务 id"}
+            # 登记给「中断」用：前端只知道画布，不知道 prompt_id
+            if turn is not None:
+                turn["prompt_id"] = str(prompt_id)
             try:
-                seconds = int(args.get("timeout") or timeout_default)
-            except (TypeError, ValueError):
-                seconds = timeout_default
-            result = await _wait_outputs(
-                session, origin, prompt_id, timeout=max(30, min(seconds, 900))
-            )
+                try:
+                    seconds = int(args.get("timeout") or timeout_default)
+                except (TypeError, ValueError):
+                    seconds = timeout_default
+                result = await _wait_outputs(
+                    session,
+                    origin,
+                    prompt_id,
+                    timeout=max(30, min(seconds, 900)),
+                    cancel=turn["cancel"] if turn is not None else None,
+                )
+            finally:
+                if turn is not None:
+                    turn["prompt_id"] = ""
     except aiohttp.ClientError as exc:
         return False, {"error": f"连接 ComfyUI 失败: {exc}"}
 
+    if result.get("status") == "cancelled":
+        # 用户点了中断：不是失败，别让前端标红。
+        # 文案里明确写「不要重试」——模型看到工具失败常会自己再跑一遍
+        return False, {
+            "error": "用户已中断这次生成，不要重试；直接告诉用户任务已停止",
+            "cancelled": True,
+        }
     if result.get("status") == "error":
         return False, {"error": result.get("error") or "执行失败"}
     if result.get("status") != "done":

@@ -2135,9 +2135,34 @@ export function useGraph() {
     );
   }
 
+  // 面板 / 参数面板 / 弹窗这类「不是画布」的界面区域
+  const UI_SURFACE_SELECTOR =
+    ".agent-panel, .node-panel, .float-window, .library-dock, .canvas-tabbar, .canvas-menu, [role='dialog']";
+
+  function isUiSurface(target) {
+    if (!(target instanceof Element)) return false;
+    return !!target.closest(UI_SURFACE_SELECTOR);
+  }
+
+  // 画布之外还有一段活着的文本选区。
+  // 在 agent 面板里用鼠标拖选文字时，浏览器不会把焦点交给那个 div，document.activeElement
+  // 仍是 body，keydown 的 target 也就是 body —— isTypingTarget 认不出来，
+  // 只能靠选区锚点落没落在画布外来判断。
+  // 这和「节点选中」是两回事：框选节点时 getSelection() 是折叠的，不会误判。
+  function hasForeignSelection() {
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+    const anchor = selection.anchorNode;
+    const el = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    if (!el) return false;
+    return !el.closest(".vue-flow");
+  }
+
   function onCopyPasteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target)) return;
+    // 面板里选中的文字要能正常复制 / 撤销，不能拿来复制节点：
+    // 这里一旦放过去，writeClipboardEnvelope 会清掉用户的选区再把节点文本写进剪贴板
+    if (isTypingTarget(event.target) || hasForeignSelection()) return;
 
     const action = matchShortcut(event, "canvas");
     if (action === "canvas.undo") {
@@ -2179,7 +2204,7 @@ export function useGraph() {
   }
 
   async function onSystemPaste(event) {
-    if (isTypingTarget(event.target)) return;
+    if (isTypingTarget(event.target) || hasForeignSelection()) return;
     const data = event.clipboardData;
     if (!data) return;
     // paste 事件到了：取消 keydown 的兜底粘贴，保证一次 Ctrl+V 只粘一次
@@ -2234,7 +2259,7 @@ export function useGraph() {
   // 打包选中节点（默认 Shift + G）：把框选的节点打包成一个素材节点
   function onPackKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target)) return;
+    if (isTypingTarget(event.target) || hasForeignSelection()) return;
     if (matchShortcut(event, "canvas") !== "canvas.pack") return;
     if (packSelection()) event.preventDefault();
   }
@@ -2244,13 +2269,27 @@ export function useGraph() {
   // 这样键盘删除也能撤销（监听顺序上我们比 VueFlow 组件先注册）
   function onDeleteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target)) return;
+    if (isTypingTarget(event.target) || hasForeignSelection()) return;
     if (matchShortcut(event, "canvas") !== "canvas.delete") return;
     const selected = flow.getSelectedNodes?.value || [];
     if (!selected.length) return;
     captureUndo(true);
   }
   window.addEventListener("keydown", onDeleteKey);
+
+  // Vue Flow 的删除键监听挂在 document 上，守卫同样只看 event.target（isInputDOMNode），
+  // 所以「在面板里选中文字按 Backspace」会把选中的画布节点删掉。
+  // 在 capture 阶段先把这次按键截住，让它冒不到 Vue Flow 的监听。
+  // 输入框里的删除键直接放行，否则面板输入框里删不了字
+  function onDeleteKeyGuard(event) {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (isTypingTarget(event.target)) return;
+    if (matchShortcut(event, "canvas") !== "canvas.delete") return;
+    // 焦点还在面板里（点了面板但没选字）也一并拦住：这时候按删除键不该动画布
+    if (!hasForeignSelection() && !isUiSurface(event.target)) return;
+    event.stopPropagation();
+  }
+  document.addEventListener("keydown", onDeleteKeyGuard, true);
 
   // 按住 Shift 拖动节点：节点本体不动，跟手的是一个"素材影子"；
   // 影子落到时间轴 / 预处理节点上时高亮对方，松手把素材加进去。

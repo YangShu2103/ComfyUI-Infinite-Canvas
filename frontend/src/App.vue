@@ -746,7 +746,7 @@ function onContextMenu(event) {
   // 编辑器、输入框、面板、连线上的右键保留原生行为
   if (
     target.closest(
-      ".node-panel, .library-dock, .canvas-tabbar, .canvas-menu, .vue-flow__handle, .vue-flow__edge, input, textarea, select, [contenteditable='true']"
+      ".node-panel, .agent-panel, .float-window, .float-mask, .library-dock, .canvas-tabbar, .canvas-menu, .vue-flow__handle, .vue-flow__edge, input, textarea, select, [contenteditable='true']"
     )
   ) {
     return;

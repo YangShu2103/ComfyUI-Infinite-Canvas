@@ -67,10 +67,16 @@ def _prompt_error(body):
     return "；".join(parts) if parts else "提交工作流失败"
 
 
-async def _wait_outputs(session, origin, prompt_id, timeout=180):
-    """轮询 /history：完成返回 outputs，失败返回 error，未完成返回 running"""
+async def _wait_outputs(session, origin, prompt_id, timeout=180, cancel=None):
+    """轮询 /history：完成返回 outputs，失败返回 error，未完成返回 running。
+
+    cancel（asyncio.Event）被置位时立刻返回 cancelled：用户点了中断，
+    没必要再等 ComfyUI 把队列状态更新完。
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if cancel is not None and cancel.is_set():
+            return {"status": "cancelled"}
         async with session.get(f"{origin}/history/{prompt_id}") as response:
             data = await response.json(content_type=None)
         entry = data.get(prompt_id) if isinstance(data, dict) else None
@@ -113,6 +119,26 @@ async def _queue_state(session, origin, prompt_id):
         if _queue_prompt_id(item) == prompt_id:
             return {"status": "queued", "position": index + 1}
     return None
+
+
+async def _abort_prompt(session, origin, prompt_id):
+    """按 prompt_id 中断任务，返回 dequeued / interrupted / finished。
+
+    排队中的直接删队列项；已经在跑的才发 /interrupt——后者作用于当前执行的任务，
+    所以先确认队列里那个 running 就是它，避免误伤别的节点。
+    """
+    state = await _queue_state(session, origin, prompt_id)
+    if state and state.get("status") == "queued":
+        async with session.post(
+            f"{origin}/queue", json={"delete": [prompt_id]}
+        ) as response:
+            await response.read()
+        return "dequeued"
+    if state and state.get("status") == "running":
+        async with session.post(f"{origin}/interrupt") as response:
+            await response.read()
+        return "interrupted"
+    return "finished"
 
 
 def _history_files(outputs):
