@@ -40,7 +40,7 @@ from .timeline import (
 )
 from .skills import (
     list_skills, install_skill, commit_skill, delete_skill, get_skill_detail,
-    update_skill,
+    get_skill_file, update_skill,
 )
 
 
@@ -73,6 +73,7 @@ def register(app):
             web.post(f"{API_PREFIX}/agent/skills/install", install_skill),
             web.post(f"{API_PREFIX}/agent/skills/commit", commit_skill),
             web.get(f"{API_PREFIX}/agent/skills/{{skill_id}}", get_skill_detail),
+            web.get(f"{API_PREFIX}/agent/skills/{{skill_id}}/file", get_skill_file),
             web.patch(f"{API_PREFIX}/agent/skills/{{skill_id}}", update_skill),
             web.delete(f"{API_PREFIX}/agent/skills/{{skill_id}}", delete_skill),
             web.get(f"{API_PREFIX}/workflows", list_workflows),

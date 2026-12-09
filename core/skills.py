@@ -49,13 +49,13 @@ BUILTIN_SKILLS = [
         "description": "不碰画布、不调工具，只做问答与写作",
         "mode": "chat",
         "tools": [],
-        # 基础指令里到处是「用工具操作画布」，chat 模式必须明确压掉，
-        # 否则模型会一边说「我来建节点」一边发现没有工具
+        # 画布层已经整段不发了，这里只补一句「没有工具」，
+        # 免得模型顺着上一轮的记忆说「我来建节点」
         "body": (
-            "## 技能覆盖：本次不操作画布\n"
-            "这次对话没有提供任何画布工具，上面的画布操作规范一律不适用："
-            "不要承诺建节点 / 连线 / 跑工作流，也不要描述工具调用过程。\n"
-            "用户如果真的需要动画面布，告诉他把技能切回「画布助手」。"
+            "## 不操作画布\n"
+            "本次对话没有提供任何画布工具：不要承诺建节点 / 连线 / 跑工作流，"
+            "也不要描述工具调用过程。\n"
+            "用户如果真的需要操作画布，告诉他把技能切回「画布助手」。"
         ),
         "builtin": True,
         "dir": "",
@@ -297,15 +297,19 @@ def update_skill(skill_id, name=None, mode=None):
 
 # ---------------------------------------------------------------- 组装请求
 
-def build_system(base_prompt, skill):
-    """system = 画布基础指令 + 当前技能指令"""
+def build_system(common, canvas, skill):
+    """system = 通用层 +（带工具的技能才加）画布层 + 当前技能指令
+
+    chat 模式没有工具，画布规范整段不发：省下约 1.9k token，
+    也避免「用函数工具操作画布」和「本次没有任何工具」自相矛盾。
+    """
+    parts = [str(common or "").strip()]
+    if (skill.get("mode") or "addon") != "chat":
+        parts.append(str(canvas or "").strip())
     body = str(skill.get("body") or "").strip()
-    if not body:
-        return base_prompt
-    return (
-        f"{base_prompt}\n\n# 当前技能：{skill.get('name') or skill.get('id')}\n"
-        f"{body}\n"
-    )
+    if body:
+        parts.append(f"# 当前技能：{skill.get('name') or skill.get('id')}\n{body}")
+    return "\n\n".join(part for part in parts if part)
 
 
 def tools_for_skill(skill):
@@ -321,6 +325,15 @@ def tools_for_skill(skill):
             return agent_tools.tool_specs(wanted)
     # addon / replace 没写白名单：工具全量
     return agent_tools.tool_specs()
+
+
+def _file_in_dir(directory, target):
+    """把相对路径解析到技能目录内；越界（../、绝对路径）返回 None"""
+    text = str(target or "").strip() or "SKILL.md"
+    path = os.path.normpath(os.path.join(directory, text))
+    if path != directory and not path.startswith(directory + os.sep):
+        return None
+    return path
 
 
 def read_skill_file(name, rel):
@@ -342,8 +355,8 @@ def read_skill_file(name, rel):
     directory = skill["dir"]
     target = str(rel or "").strip() or "SKILL.md"
     # 路径穿越：参考资料只允许在技能目录里
-    path = os.path.normpath(os.path.join(directory, target))
-    if not (path == directory or path.startswith(directory + os.sep)):
+    path = _file_in_dir(directory, target)
+    if path is None:
         return False, {"error": "只能读技能目录里的文件"}
     if not os.path.isfile(path):
         files = []
@@ -384,6 +397,35 @@ def read_skill_file(name, rel):
     }
 
 
+def skill_file(skill_id, rel):
+    """详情面板里点开某个文件看内容：只读文本，图片不给预览"""
+    skill = get_skill(skill_id)
+    if skill is None:
+        return False, {"error": "技能不存在"}
+    directory = skill.get("dir") or ""
+    if not directory:
+        return False, {"error": f"「{skill['name']}」是内置技能，没有文件可看"}
+    path = _file_in_dir(directory, rel)
+    if path is None:
+        return False, {"error": "只能读技能目录里的文件"}
+    if os.path.isdir(path):
+        return False, {"error": "这是一个目录"}
+    if not os.path.isfile(path):
+        return False, {"error": "文件不存在"}
+    if os.path.splitext(path)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        return False, {"error": "图片文件不能在面板里预览"}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(MAX_READ_CHARS + 1)
+    except OSError as exc:
+        return False, {"error": f"读取失败：{exc}"}
+    return True, {
+        "path": os.path.relpath(path, directory).replace(os.sep, "/"),
+        "content": text[:MAX_READ_CHARS],
+        "truncated": len(text) > MAX_READ_CHARS,
+    }
+
+
 # ---------------------------------------------------------------- 安装
 
 def _safe_member(name):
@@ -410,6 +452,23 @@ def _purge_staged():
         if now - item.get("ts", 0) > _STAGE_TTL:
             _STAGED.pop(token, None)
             shutil.rmtree(item["dir"], ignore_errors=True)
+    # 进程重启后内存表是空的，但上次没确认完的临时目录还躺在磁盘上。
+    # 按修改时间扫一遍，过期的直接删（内存里还没过期的这里也会跳过）
+    directory = _skills_dir()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(".tmp-"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if now - os.path.getmtime(path) <= _STAGE_TTL:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _stage_from_text(text, suggested_id):

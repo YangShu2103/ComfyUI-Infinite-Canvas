@@ -77,7 +77,10 @@ async def commit_skill(request):
 
 
 async def delete_skill(request):
-    ok, payload = _skills.remove_skill(request.match_info["skill_id"])
+    # 删目录是 rmtree，带着参考图会有几十个文件，别占着事件循环
+    ok, payload = await asyncio.to_thread(
+        _skills.remove_skill, request.match_info["skill_id"]
+    )
     if not ok:
         return web.json_response(payload, status=400)
     return web.json_response(payload)
@@ -88,6 +91,18 @@ async def get_skill_detail(request):
     if detail is None:
         return web.json_response({"error": "技能不存在"}, status=404)
     return web.json_response(detail)
+
+
+async def get_skill_file(request):
+    """详情面板里点某个文件看内容（?path=references/xxx.md）"""
+    ok, payload = await asyncio.to_thread(
+        _skills.skill_file,
+        request.match_info["skill_id"],
+        request.query.get("path") or "",
+    )
+    if not ok:
+        return web.json_response(payload, status=400)
+    return web.json_response(payload)
 
 
 async def update_skill(request):

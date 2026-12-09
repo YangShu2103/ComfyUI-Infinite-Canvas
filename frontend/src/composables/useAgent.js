@@ -80,6 +80,16 @@ export async function fetchSkillDetail(id) {
   return data;
 }
 
+/** 详情面板里点开单个文件看内容 */
+export async function fetchSkillFile(id, path) {
+  const res = await fetch(
+    `/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "读取文件失败");
+  return data;
+}
+
 /** 改已装技能的名字 / 模式 */
 export async function saveSkill(id, { name = "", mode = "" } = {}) {
   const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`, {

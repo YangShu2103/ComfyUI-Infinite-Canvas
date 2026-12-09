@@ -319,11 +319,26 @@
             <span class="mg-name">{{ skillDetail.name }}</span>
             <span class="mg-meta">{{ modeLabel(skillDetail.mode) }}</span>
           </div>
-          <pre class="mg-body">{{ skillDetail.body || "（SKILL.md 没有正文）" }}</pre>
+          <p v-if="detailFile" class="mg-file-head">
+            <button class="mg-back" type="button" @click="detailFile = null">← 回到正文</button>
+            <span class="mg-meta">{{ detailFile.path }}</span>
+          </p>
+          <pre class="mg-body">{{ detailFile ? detailFile.content : skillDetail.body || "（SKILL.md 没有正文）" }}</pre>
+          <p v-if="detailFile ? detailFile.truncated : skillDetail.truncated" class="mg-note">
+            超过 4 万字，只显示前 4 万字
+          </p>
           <div v-if="skillDetail.files && skillDetail.files.length" class="mg-files">
-            <span v-for="f in skillDetail.files" :key="f.path" class="mg-file">
+            <button
+              v-for="f in skillDetail.files"
+              :key="f.path"
+              class="mg-file"
+              :class="{ 'is-on': detailFile && detailFile.path === f.path }"
+              type="button"
+              :disabled="detailFileBusy"
+              @click="openDetailFile(f.path)"
+            >
               {{ f.path }}<em>{{ fmtBytes(f.size) }}</em>
-            </span>
+            </button>
           </div>
           <div class="an-row">
             <span class="an-label">名字</span>
@@ -1239,6 +1254,7 @@ import {
   loadSkills,
   setSkill,
   fetchSkillDetail,
+  fetchSkillFile,
   saveSkill,
   removeSkill,
 } from "../composables/useAgent.js";
@@ -1820,6 +1836,9 @@ const detailError = ref("");
 const detailName = ref("");
 const detailMode = ref("addon");
 const detailPendingDel = ref("");
+// 正在看哪个文件：null = 看 SKILL.md 正文
+const detailFile = ref(null); // {path, content, truncated}
+const detailFileBusy = ref(false);
 
 // 面板头部「已安装 N 个」：只数外部技能，内置的画布助手 / 纯聊天不算装进来的
 const installedCount = computed(() => skills.value.filter((item) => !item.builtin).length);
@@ -1833,9 +1852,23 @@ async function openSkillDetail(id) {
   skillMenuOpen.value = false;
   detailOpen.value = true;
   skillDetail.value = null;
+  detailFile.value = null;
   detailError.value = "";
   detailPendingDel.value = "";
   await loadSkillDetail(id);
+}
+
+async function openDetailFile(path) {
+  if (!skillDetail.value || detailFileBusy.value) return;
+  detailFileBusy.value = true;
+  detailError.value = "";
+  try {
+    detailFile.value = await fetchSkillFile(skillDetail.value.id, path);
+  } catch (err) {
+    detailError.value = err.message;
+  } finally {
+    detailFileBusy.value = false;
+  }
 }
 
 async function loadSkillDetail(id) {
@@ -1846,6 +1879,8 @@ async function loadSkillDetail(id) {
     skillDetail.value = data;
     detailName.value = data.name || "";
     detailMode.value = data.mode || "addon";
+    // 重新读详情（比如刚保存完）时回到正文，别停在某个旧文件上
+    detailFile.value = null;
   } catch (err) {
     detailError.value = err.message;
   } finally {
@@ -1856,6 +1891,7 @@ async function loadSkillDetail(id) {
 function closeSkillDetail() {
   detailOpen.value = false;
   skillDetail.value = null;
+  detailFile.value = null;
   detailError.value = "";
   detailPendingDel.value = "";
 }
@@ -5810,18 +5846,65 @@ function onEsc(event) {
   gap: 6px;
 }
 
+/* 文件 chip 可点：点了把上面的正文块换成这个文件的内容 */
 .mg-file {
   padding: 2px 7px;
   border: 1px solid var(--c-line);
   border-radius: 999px;
+  background: transparent;
   color: var(--c-muted);
+  font-family: inherit;
   font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.mg-file:hover:not(:disabled) {
+  border-color: var(--c-line-strong);
+  color: var(--c-text);
+}
+
+.mg-file.is-on {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.mg-file:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .mg-file em {
   margin-left: 5px;
   font-style: normal;
   opacity: 0.75;
+}
+
+.mg-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.mg-back {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mg-back:hover {
+  color: var(--c-text);
+}
+
+.mg-note {
+  margin: 0;
+  color: var(--c-muted-2);
+  font-size: 10.5px;
 }
 
 .mg-del {

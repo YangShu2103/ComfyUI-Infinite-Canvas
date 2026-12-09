@@ -4,13 +4,35 @@
 
 把 ComfyUI 变成一块「无限画布」：每个节点绑定一条工作流，在画布上直接跑图、出视频，产出的素材还能拖到下一个节点继续用。
 
-前端是 Vue 3 + Vue Flow，后端是一个轻量 aiohttp 扩展，只负责托管页面、读写配置、代理执行与缩略图生成。底部工具栏右侧还有一个 AI 助手，可以直接对话出图、管理画布。
+前端是 Vue 3 + Vue Flow，后端是一个轻量 aiohttp 扩展，只负责托管页面、读写配置、代理执行与缩略图生成。
+
+画布内自带一个**能动手的 AI 助手**：说一句话就出图，能读画布、查素材库和提示词收藏，也能建节点、改参数、跑工作流；支持安装技能（Skill）切换它的能力与人格。
 
 ![ComfyUI 页面右侧的 Infinite-Canvas 悬浮入口](docs/images/entry.png)
 
-![画布总览](docs/images/canvas.jpg)
+![画布总览与 AI 助手面板](docs/images/canvas.jpg)
 
 ## 功能
+
+**AI 智能助手**
+
+- 底部工具栏右侧的机器人按钮唤起，对话面板从左侧滑出；接 **OpenAI 兼容协议**，回复流式输出，生成中可随时停止
+
+- **说一句话就出图**：「画一只橘猫，赛博朋克风格」——助手自己挑工作流、填提示词、跑节点，产物（图片 / 视频 / 文本）直接铺在对话里；右上角「加到画布」把这次结果摆成新节点，产物也能直接拖到画布或已有节点上。生成任务能真正停掉：排队中从队列删除，执行中发中断
+
+- **真的能操作画布**：读类工具（看画布节点、工作流字段、素材库、提示词收藏）后端直接执行；写类工具（建节点 / 改提示词 / 跑节点 / 连线）先弹确认卡，点「执行」才动你的画布，每一步都能 `Ctrl+Z` 撤回
+
+- **多模型 + 思考强度**：走的就是 **OpenAI 兼容协议**——各家主流 API（OpenAI、通义 DashScope、DeepSeek、智谱、Kimi…）和**本地部署**的 Strata、llama.cpp、Ollama、LM Studio、vLLM 都能接手，只填 `Base URL` + `API Key` 即可。配置分「连接 + 模型」两层，一个连接下可以挂多个模型；对话框下方按连接分组切换，鼠标停在模型行上可在右侧切思考强度（参数名、可选值、默认档都可改，支持 `reasoning.effort` 这类点号嵌套）
+
+- **对话管理**：左上角对话名点开是对话列表，可新建（先起名字）、改名、删除；每条对话记住当时用的连接、模型和技能，切回去原样恢复
+
+- **技能（Skill）**：内置「画布助手」「纯聊天」，也可以从「+ → 安装技能」上传 `.zip` / `.md` 安装外部技能（兼容 Anthropic 技能包格式：`SKILL.md` + `references/`）。三种模式——叠加（追加指令、保留全部工具）、替换（覆盖行为层、可按白名单收窄工具）、纯聊天（不带工具）。敲 `/` 切换，输入框上方显示当前技能；技能正文按需读取，不常驻上下文
+
+- **对话体验**：消息悬停显示时间、可一键复制；回复里的代码块带语言标签与复制按钮；滚上去浮出「回到底部」，右侧轮次圆点定位；粘贴整段日志自动折成文件卡片；右下角实时显示上下文用量，点开能看系统提示词 / 工具 / 历史各占多少
+
+- API Key 落盘前加密（`enc:v1:…`，主密钥在 `secret.key`），`canvas_settings.json` 里没有明文；前端拿到的是密文，二次保存原样回传、不会覆盖真实 key
+
+![模型配置：各家主流 API 与本地部署](docs/images/model-config.jpg)
 
 **画布**
 
@@ -80,20 +102,6 @@
 
 - 节点提示词框里输入 `@` 打开资产库、`/` 打开提示词库，点击条目直接插入
 
-**AI 助手**
-
-- 底部工具栏左侧的机器人按钮唤起，左侧滑出对话面板（和右边的快捷键 / 提示词 / 资产库面板分居两侧，不会互相遮挡）；接 OpenAI 兼容协议的服务（默认通义 DashScope / `qwen-plus`），回复流式逐字显示，生成中可随时停止
-
-- 说「画一只橘猫」直接跑工作流出图，产物（图片 / 视频 / 文本）铺在对话里，右上角「加到画布」把这次结果摆成新节点，素材复用 ComfyUI 里那份文件、不重新上传
-
-- 说「把刚才那张发给我」会把素材库里已有的文件直接贴进对话，不用重跑工作流
-
-- 说「用我之前收藏的那个风格」会去提示词库里找（`prompts.json`），列表只给名字 + 类型 + 前 200 字预览，要原文跑图再按名字取，不会凭空编一条提示词
-
-- 说「建个节点叫 X / 连起来 / 改提示词 / 跑一下」时走工具调用：读类工具（看画布、看工作流字段、看素材库）后端直接执行，写类工具会先弹确认卡，点「执行」才动你的画布，每次操作单独一步撤销
-
-- API Key 落盘前加密（`enc:v1:…`，主密钥在 `secret.key`），`canvas_settings.json` 里没有明文；前端拿到的是密文，二次保存时原样回传、不会覆盖真实 key，输入框右侧可点眼睛查看
-
 **快捷键**
 
 - 画布、节点、鼠标手势、时间线、预览与对比、提示词输入框的全部快捷键集中在右上角「快捷键」页签，可切 Windows / Mac 两套键位显示
@@ -113,7 +121,7 @@
 | 画布管理  | 多画布的增删改与切换               |
 | 资产管理  | 管理 `input` / `output` 文件：预览、查看工作流、批量删除/下载 |
 | 工作流配置 | 上传 / 排序 / 配置工作流字段        |
-| 机器人   | 唤起 AI 助手对话面板（挂在工具栏左侧，打开时图标点亮） |
+| 机器人   | 唤起 AI 助手对话面板（挂在工具栏右侧，打开时图标点亮） |
 
 **右上角菜单胶囊**
 
@@ -158,11 +166,15 @@ git clone https://github.com/YangShu2103/ComfyUI-Infinite-Canvas.git ComfyUI-Inf
 
 ### AI 助手（可选）
 
-1. 点底部工具栏左侧的机器人按钮打开面板，点右上角齿轮填 **API Key**（`Base URL` / `模型` 已预填通义 DashScope + `qwen-plus`，换别家 OpenAI 兼容服务改这两项即可）。
+1. 点底部工具栏右侧的机器人按钮打开面板，点右上角齿轮打开「模型配置」填 **API Key**（`Base URL` / 模型已预填通义 DashScope + `qwen-plus`，换别家 OpenAI 兼容服务改这两项即可；一个连接下可以加多个模型）。
 
 2. 保存后直接说「画一只橘猫，赛博朋克风格」，助手会挑一条工作流跑，产物显示在对话里。
 
-3. 想把它摆到画布上继续加工，点产物区右上角的「加到画布」。
+3. 想把它摆到画布上继续加工，点产物区右上角的「加到画布」，或者直接把产物拖到画布。
+
+4. 想换模型：点对话框下方的模型名，按连接分组选；鼠标停在模型行上还能切思考强度。
+
+5. 想换能力：敲 `/` 选技能，或点输入框左下角「+ → 安装技能」上传 `.zip` / `.md` 技能包，装好后在技能面板里切换。
 
 ## 推荐搭配：[ComfyUI\_image\_picker](https://github.com/YangShu2103/ComfyUI_image_picker)
 
@@ -190,6 +202,7 @@ git clone https://github.com/YangShu2103/ComfyUI_image_picker.git ComfyUI_image_
 ├── workflows/             # API 格式工作流 + <名称>.fields.json
 ├── canvases/              # 画布
 ├── agent_sessions/        # AI 助手的历史对话，一个会话一个 JSON
+├── skills/                # 安装的技能包（每个技能一个目录，内含 SKILL.md + references/）
 ├── secret.key             # API Key 加密用的主密钥（0600，别删：删了旧 key 解不开，重新填一次即可）
 └── thumbs/                # 缩略图缓存（可随时整目录删除，会自动重建）
 ```
@@ -227,8 +240,9 @@ ComfyUI-Infinite-Canvas/
 │   ├── comfy.py           #   队列与执行
 │   ├── timeline.py        #   时间线导出
 │   ├── agent.py           #   AI 助手会话存储
-│   └── agent_tools.py     #   AI 助手的画布工具定义与执行
-├── routes/                # 接口层，handler 按域分文件
+│   ├── agent_tools.py     #   AI 助手的画布工具定义与执行
+│   └── skills.py          #   技能包扫描、解析、安装与工具白名单
+├── routes/                # 接口层，handler 按域分文件（含 skills.py 技能接口）
 ├── scripts/               # 开发用校验脚本（不随插件发布）
 ├── web/infinite_canvas.js # 前端扩展：页面右下侧悬浮入口 + iframe 弹窗
 ├── docs/images/           # README 里的截图
@@ -248,7 +262,14 @@ ComfyUI-Infinite-Canvas/
 | POST            | `/infinite_canvas/api/settings`                | 保存画布设置         |
 | GET/POST        | `/infinite_canvas/api/keymap`                  | 快捷键键位读写        |
 | GET/POST        | `/infinite_canvas/api/agent/config`            | AI 服务配置读写（Key 不回传明文） |
-| POST            | `/infinite_canvas/api/agent/chat`              | 对话（SSE 流式，可调用画布工具） |
+| POST            | `/infinite_canvas/api/agent/models`            | 拉取连接下可用的模型列表 |
+| POST            | `/infinite_canvas/api/agent/chat`              | 对话（SSE 流式，可调用画布工具，可指定技能） |
+| POST            | `/infinite_canvas/api/agent/stop`              | 停止当前生成（排队中删队列，执行中发中断） |
+| GET             | `/infinite_canvas/api/agent/skills`            | 技能列表（内置 + 已安装） |
+| POST            | `/infinite_canvas/api/agent/skills/install`    | 上传技能包并解析（临时目录，不落盘） |
+| POST            | `/infinite_canvas/api/agent/skills/commit`     | 确认安装（改名 / 改模式 / 冲突处理） |
+| GET/PATCH/DELETE | `/infinite_canvas/api/agent/skills/{id}`      | 详情 / 改名改模式 / 删除 |
+| GET             | `/infinite_canvas/api/agent/skills/{id}/file`  | 读取技能目录内的文件 |
 | POST            | `/infinite_canvas/api/agent/tool-result`       | 前端回传写类工具的执行结果 |
 | GET/POST        | `/infinite_canvas/api/agent/sessions`          | 会话列表 / 新建      |
 | GET/PUT/DELETE  | `/infinite_canvas/api/agent/sessions/{id}`     | 读取 / 保存 / 删除会话 |

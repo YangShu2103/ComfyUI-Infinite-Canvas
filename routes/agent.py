@@ -473,8 +473,16 @@ async def list_models(request):
 
 # ---------------------------------------------------------------- 对话
 
-_AGENT_SYSTEM_PROMPT = (
-    "你是 ComfyUI 无限画布内置的 AI 助手。用简体中文回答，简洁、务实、直接给可执行的做法。\n\n"
+# 通用层：身份与表达规范。任何技能都要发，chat 模式只发这一层
+_AGENT_COMMON_PROMPT = (
+    "你是 ComfyUI 无限画布内置的 AI 助手。用简体中文回答，简洁、务实、直接给可执行的做法。\n"
+    "不确定的事实直说不确定，不要编造。"
+)
+
+# 画布层：只有带工具的技能（addon / replace）才拼进 system。
+# chat 模式没有 tools，这段整块不发——既省约 1.9k token，
+# 也避免「用函数工具操作画布」和「本次没有任何工具」自相矛盾
+_AGENT_CANVAS_PROMPT = (
     # ---------------------------------------------------------------- 画布能力规范
     "## 画布是什么\n"
     "这个画布不是 ComfyUI 原生界面，而是一个工作流编排器。画布上的每个「节点」是一个容器，"
@@ -872,7 +880,9 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
     # system 必须逐字不变：它是前缀缓存的第一段，任何变动都会让缓存失效。
     # 画布快照这种每轮都变的内容一律不进 system，见 _attach_snapshot。
     # 技能指令是会话级设置，切换技能才会变，可以放在这里
-    system = _skills.build_system(_AGENT_SYSTEM_PROMPT, skill or {})
+    system = _skills.build_system(
+        _AGENT_COMMON_PROMPT, _AGENT_CANVAS_PROMPT, skill or {}
+    )
     canvas_ctx = _canvas_context(canvas_id)
     messages = [{"role": "system", "content": system}]
     turns = int(cfg.get("context_turns", 10))
