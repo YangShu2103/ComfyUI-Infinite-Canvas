@@ -1,0 +1,263 @@
+/* 节点面板共用的输入控件样式：提示词框与参数网格分处不同组件，
+   基础控件样式放在这里，组件各自 import，不重复定义。 */
+
+.panel-text.is-upstream {
+  height: 60px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: default;
+}
+.panel-text {
+  width: 100%;
+  height: 120px;
+  padding: 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 8px;
+  background: var(--c-input-bg);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+}
+.panel-text:focus {
+  border-color: var(--c-accent);
+}
+/* LoRA 行里的启用开关做得更紧凑 */
+.panel-lora-row .panel-switch {
+  width: 34px;
+  height: 20px;
+}
+.panel-lora-row .switch-thumb {
+  width: 14px;
+  height: 14px;
+}
+.panel-lora-row .panel-switch.is-on .switch-thumb {
+  transform: translateX(14px);
+}
+.panel-input-wide {
+  width: 180px;
+}
+/* 非提示词位置的文本字段只占小格 */
+.panel-field .panel-text {
+  width: 200px;
+  height: 60px;
+}
+.panel-field.is-wide .panel-text {
+  width: 100%;
+  min-height: 60px;
+}
+/* 右下角抓手：只改高度。压在输入框圆角外侧，正好避开 8px 内边距里的文字 */
+.panel-text-grip {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--c-muted-2);
+  opacity: 0.5;
+  cursor: ns-resize;
+  touch-action: none;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+.panel-text-grip:hover,
+.panel-text-grip.is-dragging {
+  color: var(--c-accent);
+  opacity: 1;
+}
+.panel-slider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 150px;
+  height: 28px;
+}
+/* 原生滑块只保留交互，轨道和圆钮都用自绘的，避免各浏览器样式不一致 */
+.panel-slider input[type="range"] {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+/* 轨道：已滑过的部分用主题色，分界点与自绘圆钮的中心一致 */
+.panel-slider input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent-yellow) 72%, transparent) 0,
+    color-mix(in srgb, var(--accent-yellow) 72%, transparent) calc(12px + (100% - 24px) * var(--slider-ratio, 0)),
+    var(--c-line) calc(12px + (100% - 24px) * var(--slider-ratio, 0)),
+    var(--c-line) 100%
+  );
+}
+.panel-slider input[type="range"]::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: grab;
+}
+.panel-slider input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--c-line);
+}
+.panel-slider input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent-yellow) 72%, transparent);
+}
+.panel-slider input[type="range"]::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  cursor: grab;
+}
+/* 圆钮：当前数值直接写在里面 */
+.panel-slider-thumb {
+  position: absolute;
+  top: 50%;
+  left: calc(12px + (100% - 24px) * var(--slider-ratio, 0));
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1px;
+  border-radius: 50%;
+  background: var(--accent-yellow);
+  color: var(--c-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px var(--c-shadow);
+}
+/* 开关：与输入框同高的胶囊式滑块 */
+.panel-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 52px;
+  height: 28px;
+  cursor: pointer;
+}
+.panel-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switch-track {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 2px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: var(--c-input-bg);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.switch-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--c-muted-2);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+.panel-switch.is-on .switch-track {
+  border-color: var(--accent-yellow);
+  background: var(--accent-yellow);
+}
+.panel-switch.is-on .switch-thumb {
+  transform: translateX(24px);
+  background: var(--c-on-accent);
+}
+.panel-switch input:focus-visible + .switch-track {
+  border-color: var(--accent-yellow);
+}
+/* 随机数字段的骰子按钮 */
+.panel-random {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.panel-random .panel-input {
+  width: 118px;
+  flex: 0 0 auto;
+}
+.panel-dice {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--c-line);
+  border-radius: 8px;
+  background: var(--c-input-bg);
+  color: var(--c-muted);
+}
+.panel-dice:hover {
+  color: var(--c-text);
+  border-color: var(--c-border-strong);
+}
+.panel-dice.is-on {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+  background: var(--c-accent-weak);
+}
+.panel-select,
+.panel-input {
+  height: 28px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-input-bg);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.panel-select {
+  /* 宽度跟随选项内容，不再撑满整行 */
+  width: auto;
+  max-width: 230px;
+  flex: 0 0 auto;
+  padding: 0 6px;
+}
+.panel-input {
+  width: 62px;
+  padding: 0 6px;
+}
+.panel-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--c-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.panel-check input {
+  margin: 0;
+}
