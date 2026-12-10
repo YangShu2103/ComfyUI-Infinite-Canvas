@@ -30,6 +30,7 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted } from "vue";
+import { popOverlay, pushOverlay } from "../shared/overlayLayers.js";
 
 defineProps({
   title: { type: String, default: "" },
@@ -45,8 +46,17 @@ function closeOnEsc(event) {
   if (event.key === "Escape") emit("close");
 }
 
-onMounted(() => window.addEventListener("keydown", closeOnEsc));
-onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEsc));
+// 入栈期间下层 AgentPanel 不响应 Esc，只关这一层弹窗
+const layerToken = {};
+
+onMounted(() => {
+  pushOverlay(layerToken);
+  window.addEventListener("keydown", closeOnEsc);
+});
+onBeforeUnmount(() => {
+  popOverlay(layerToken);
+  window.removeEventListener("keydown", closeOnEsc);
+});
 </script>
 
 <style scoped>

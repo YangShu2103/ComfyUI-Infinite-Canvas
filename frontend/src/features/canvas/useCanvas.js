@@ -1,17 +1,15 @@
 import { computed, nextTick, ref, toRaw, watch } from "vue";
+import {
+  createCanvas,
+  deleteCanvases,
+  getCanvas,
+  listCanvases,
+  renameCanvas,
+  saveCanvas,
+} from "./api.js";
 
-const API = "/infinite_canvas/api/canvases";
 const LAST_KEY = "infinite-canvas:last";
 const AUTOSAVE_DELAY = 800;
-
-async function request(url, options) {
-  const response = await fetch(url, options);
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new Error((data && data.error) || `请求失败（${response.status}）`);
-  }
-  return data;
-}
 
 function readLast() {
   try {
@@ -63,7 +61,7 @@ export function useCanvas({
   let saveTimer = null;
 
   async function refresh() {
-    const data = await request(API);
+    const data = await listCanvases();
     list.value = data.canvases || [];
     return list.value;
   }
@@ -87,11 +85,7 @@ export function useCanvas({
 
   async function create(name) {
     const fallback = `画布 ${list.value.length + 1}`;
-    const canvas = await request(API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name || fallback }),
-    });
+    const canvas = await createCanvas(name || fallback);
     applying = true;
     resetCanvas();
     // 新画布节点 id 从 1 开始，切到新作用域，避免旧画布的任务映射套上来
@@ -110,7 +104,7 @@ export function useCanvas({
 
   async function open(id) {
     if (!id) return null;
-    const canvas = await request(`${API}/${encodeURIComponent(id)}`);
+    const canvas = await getCanvas(id);
     await applyCanvas(canvas);
     notifyCanvasSwitched(canvas.id);
     return canvas;
@@ -119,11 +113,7 @@ export function useCanvas({
   async function rename(id, name) {
     const next = (name || "").trim();
     if (!id || !next) return null;
-    const saved = await request(`${API}/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ canvas: { name: next } }),
-    });
+    const saved = await renameCanvas(id, next);
     if (id === currentId.value) currentName.value = saved.name || next;
     await refresh();
     notifyCanvasesChanged();
@@ -135,13 +125,7 @@ export function useCanvas({
     clearTimeout(saveTimer);
     saving.value = true;
     try {
-      const canvas = exportCanvas();
-      const body = JSON.stringify({ canvas });
-      await request(`${API}/${encodeURIComponent(currentId.value)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body,
-      });
+      await saveCanvas(currentId.value, exportCanvas());
       dirty.value = false;
       message.value = "";
     } catch (error) {
@@ -162,11 +146,7 @@ export function useCanvas({
   async function remove(ids, options = {}) {
     const targets = (ids || []).filter(Boolean);
     if (!targets.length) return [];
-    const data = await request(`${API}/delete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: targets, keep_assets: options.keepAssets !== false }),
-    });
+    const data = await deleteCanvases(targets, options.keepAssets !== false);
     const removed = data.removed || [];
     if (removed.includes(currentId.value)) {
       applying = true;

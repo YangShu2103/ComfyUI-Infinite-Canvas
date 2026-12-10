@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 import { thumbFailed } from "./useAssets.js";
 import { openPreview } from "./useAssetPreview.js";
+import { abortPrompt, fetchQueueHistory } from "../../shared/api/queue.js";
 
 // 任务队列日志：后端转发 ComfyUI 的 /history（只读、不落盘），重启 ComfyUI 后自然清空。
 // 面板挂载时连 WebSocket 立刻刷新、5 秒轮询兜底；卸载时全部收掉
@@ -26,9 +27,8 @@ export async function loadHistory() {
   }
   historyLoading.value = true;
   try {
-    const response = await fetch("/infinite_canvas/api/queue/history?limit=60");
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || "读取队列历史失败");
+    const data = await fetchQueueHistory(60);
+    if (data.error) throw new Error(data.error || "读取队列历史失败");
     history.value = data.items || [];
     running.value = data.running || [];
     pending.value = data.pending || [];
@@ -56,19 +56,13 @@ export async function abortTask(item) {
   if (abortingId.value) return;
   abortingId.value = item.promptId;
   try {
-    const response = await fetch("/infinite_canvas/api/queue/abort", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt_id: item.promptId }),
-    });
-    if (response.ok) {
-      // 通知画布把对应节点的运行/排队状态复位，两边状态保持一致
-      window.dispatchEvent(
-        new CustomEvent("infinite-canvas:queue-abort", {
-          detail: { promptId: item.promptId },
-        })
-      );
-    }
+    await abortPrompt(item.promptId);
+    // 通知画布把对应节点的运行/排队状态复位，两边状态保持一致
+    window.dispatchEvent(
+      new CustomEvent("infinite-canvas:queue-abort", {
+        detail: { promptId: item.promptId },
+      })
+    );
     await loadHistory();
   } catch {
     // 取消失败就交给下一轮轮询刷新

@@ -136,6 +136,8 @@ import { useLibrary } from "./features/library/useLibrary.js";
 import { FILE_ASSET_DRAG_TYPE, PROMPT_DRAG_TYPE, propertyToInput } from "./shared/assetDrag.js";
 import { useTheme } from "./shared/useTheme.js";
 import { saveBlob } from "./shared/utils/download.js";
+import { reportCanvas } from "./features/agent/api.js";
+import { fetchPropertyTree, packageAssets, propertyAction } from "./features/library/api.js";
 
 const { canvasGridColor } = useTheme();
 // 拖提示词落到普通节点：优先交给节点自己的替换通道（和双击写提示词同一条路）
@@ -347,11 +349,7 @@ async function reportCanvasSnapshot() {
     })),
     edges: edges.value.map((e) => ({ source: e.source, target: e.target })),
   };
-  return fetch("/infinite_canvas/api/agent/canvas", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
+  return reportCanvas(payload);
 }
 
 function scheduleSnapshot() {
@@ -679,10 +677,7 @@ async function loadCollectFolders() {
     return;
   }
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/library/property/tree?canvas=${encodeURIComponent(canvasId)}`
-    );
-    const data = await response.json();
+    const data = await fetchPropertyTree(`?canvas=${encodeURIComponent(canvasId)}`);
     const flat = [];
     const walk = (list, depth) =>
       (list || []).forEach((node) => {
@@ -715,16 +710,11 @@ async function collectNodeAssets(nodeId, targetPath) {
   if (!sources.length) return;
   let detail = { path: targetPath };
   try {
-    const response = await fetch("/infinite_canvas/api/library/property/add", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ canvas: canvasIdOf(), path: targetPath, sources }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) detail = { error: data.error || "收藏失败" };
+    const data = (await propertyAction("add", { canvas: canvasIdOf(), path: targetPath, sources })) || {};
+    if (data.error) detail = { error: data.error || "收藏失败" };
     else if (data.skipped) detail = { path: targetPath, error: `${data.skipped} 个素材被跳过` };
-  } catch {
-    detail = { error: "收藏失败" };
+  } catch (error) {
+    detail = { error: error?.message || "收藏失败" };
   }
   window.dispatchEvent(new CustomEvent("infinite-canvas:assets-changed", { detail }));
 }
@@ -838,11 +828,7 @@ async function downloadNodeAssets(nodeId) {
       subfolder: item.ref.subfolder || "",
       type: item.ref.type || "output",
     }));
-    const response = await fetch("/infinite_canvas/api/package", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refs, name }),
-    });
+    const response = await packageAssets(refs, name);
     if (!response.ok) throw new Error("打包失败");
     saveBlob(await response.blob(), `${name}.zip`);
   } catch (error) {

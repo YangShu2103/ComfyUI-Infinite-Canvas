@@ -3,6 +3,13 @@ import { toast } from "../../shared/useToast.js";
 import { confirm, prompt } from "../../shared/confirm.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../shared/assetDrag.js";
 import { closePreview } from "./useAssetPreview.js";
+import {
+  fetchPropertyAssets,
+  fetchPropertyTree,
+  propertyAction,
+  uploadProperty,
+} from "./api.js";
+import { listCanvases } from "../canvas/api.js";
 
 // 收藏资产（property）：按「property/<画布 id>/<分类>/…」用文件夹管理，分类树由后端返回。
 // 模块级单例：画布切换、收藏事件都由外部调用这里的加载函数
@@ -119,8 +126,7 @@ export const canvasTitles = ref({});
 
 export async function loadCanvasTitles() {
   try {
-    const response = await fetch("/infinite_canvas/api/canvases");
-    const data = await response.json();
+    const data = await listCanvases();
     const map = {};
     for (const canvas of data.canvases || []) {
       if (canvas?.id) map[canvas.id] = canvas.name || canvas.id;
@@ -150,8 +156,7 @@ let pathChosen = false;
 
 async function fetchTree(query) {
   try {
-    const response = await fetch(`/infinite_canvas/api/library/property/tree${query}`);
-    const data = await response.json();
+    const data = await fetchPropertyTree(query);
     return data.tree || [];
   } catch {
     return [];
@@ -221,8 +226,7 @@ export async function loadPropertyAssets() {
   propLoading.value = true;
   try {
     const params = new URLSearchParams({ canvas: ctx.canvas, path: ctx.path });
-    const response = await fetch(`/infinite_canvas/api/library/property/assets?${params}`);
-    const data = await response.json();
+    const data = await fetchPropertyAssets(params);
     // 期间切了分类，这次结果作废
     if (activeCtx.value.path !== ctx.path || activeCtx.value.canvas !== ctx.canvas) return;
     // 后端返回的 path 就是以 ctx 根目录为基准的相对路径，直接拿来用
@@ -279,19 +283,14 @@ export function toggleFolder(row) {
 
 async function postProperty(action, payload) {
   try {
-    const response = await fetch(`/infinite_canvas/api/library/property/${action}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) {
-      toast.error(data.error || "操作失败");
+    const data = await propertyAction(action, payload);
+    if (data?.error) {
+      toast.error(data.error);
       return null;
     }
-    return data;
-  } catch {
-    toast.error("操作失败");
+    return data || {};
+  } catch (error) {
+    toast.error(error?.message || "操作失败");
     return null;
   }
 }
@@ -460,15 +459,7 @@ export async function uploadInto(ctx, files) {
   form.append("path", ctx.path || "");
   for (const file of files) form.append("files", file, file.name);
   try {
-    const response = await fetch("/infinite_canvas/api/library/property/upload", {
-      method: "POST",
-      body: form,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      toast.error(data.error || "收藏失败");
-      return;
-    }
+    const data = await uploadProperty(form);
     const saved = data.saved?.length || 0;
     if (saved) toast(`已收藏 ${saved} 个素材`);
     else toast.info("没有可收藏的素材");

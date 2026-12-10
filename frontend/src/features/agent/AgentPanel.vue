@@ -154,9 +154,11 @@ import {
 import { toast } from "../../shared/useToast.js";
 import { confirm } from "../../shared/confirm.js";
 import { openDialog } from "../../shared/dialogState.js";
+import { hasOverlay } from "../../shared/overlayLayers.js";
 import { parseOps } from "./utils/legacyOps.js";
 // 工具执行（改画布 + 回传结果）和产物预览：子组件和这里共用同一套
 import { useAgentTools } from "./useAgentTools.js";
+import { chatStream, stopAgent } from "./api.js";
 import { traceText } from "./utils/agentTools.js";
 import { preview, closePreview } from "./useAgentPreview.js";
 // 对话列表（含新建对话）：会话切换 / 改名 / 删除都收在子组件里
@@ -324,10 +326,8 @@ async function send() {
   setStreamController(controller);
   streaming.value = true;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const res = await chatStream(
+      {
         // 画布 id：后端按画布取快照、按画布隔离挂起的工具
         canvas: graph.canvasIdOf?.() || "",
         // 对话框下方选的连接 / 模型：会话绑定，切换后立刻对后续消息生效
@@ -342,9 +342,9 @@ async function send() {
           .filter((m) => m.role !== "divider")
           .filter((m) => !m.error && (m.text || (m.images && m.images.length) || (m.files && m.files.length)))
           .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images })),
-      }),
-      signal: controller.signal,
-    });
+      },
+      controller.signal
+    );
     if (!res.ok || !res.body) {
       let errText = `请求失败（${res.status}）`;
       try {
@@ -524,11 +524,7 @@ function makeResult(payload) {
 function stopStream() {
   // 先让后端把正在跑的工作流中断掉，再断 SSE：
   // 只断流的话 ComfyUI 里那个任务会继续跑到结束，白烧显卡
-  fetch("/infinite_canvas/api/agent/stop", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ canvas: graph.canvasIdOf?.() || "" }),
-  }).catch(() => {
+  stopAgent({ canvas: graph.canvasIdOf?.() || "" }).catch(() => {
     /* 后端没连上也要断流 */
   });
   // 流断了就收不到 tool_fail，「正在跑」得自己收掉，否则会一直挂在那儿
@@ -595,6 +591,9 @@ onBeforeUnmount(() => {
 
 function onEsc(event) {
   if (event.key !== "Escape") return;
+  // 上层有浮窗（画布管理 / 工作流配置 / 技能详情等）时，Esc 归那一层，
+  // 面板不响应，不然一次按键会把弹窗和下面的对话面板一起关掉
+  if (hasOverlay()) return;
   // 预览开着时 Esc 只关预览，别顺手把整个面板也关了
   if (preview.value) {
     event.stopPropagation();

@@ -821,7 +821,9 @@ const connectHot = computed(() => {
   position: absolute;
   top: 0;
   right: calc(100% + 10px);
-  bottom: 0;
+  /* 比面板矮时也至少露出 8 个：8 个 pill（约 29px）+ 7 个 6px 间距 + 上下 2px 内边距；
+     超过这个高度才滚动，不再被节点参数面板的高度压得只剩一两个 */
+  height: max(100%, 273px);
   width: 132px;
   padding: 2px;
   display: flex;

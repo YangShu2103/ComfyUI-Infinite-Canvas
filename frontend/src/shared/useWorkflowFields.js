@@ -1,4 +1,6 @@
 // 工作流字段定义缓存：节点面板、预处理、拉线派生节点共用，避免同一工作流重复请求
+import { fetchWorkflowFields } from "./api/workflows.js";
+
 const cache = new Map();
 // 正在进行的请求：同一工作流并发调用只打一次接口
 const pending = new Map();
@@ -33,10 +35,7 @@ export function withFieldIds(list) {
 async function requestFields(name) {
   const gen = generation;
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/workflows/${encodeURIComponent(name)}/fields`
-    );
-    const data = await response.json();
+    const data = await fetchWorkflowFields(name);
     const fields = withFieldIds(data.fields);
     // 请求期间配置又被改了：这份结果已经过期，别写回缓存
     if (gen === generation) cache.set(name, fields);

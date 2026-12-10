@@ -472,6 +472,7 @@ import MergeEditor from "./editors/MergeEditor.vue";
 import { saveBlob } from "../../../shared/utils/download.js";
 import { comboText, effectiveCombos, getAction, matchShortcut } from "../../../shared/keyboard/keymap.js";
 import { toast } from "../../../shared/useToast.js";
+import { packageAssets } from "../../library/api.js";
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -1032,11 +1033,7 @@ async function downloadCurrent() {
 async function downloadAll() {
   if (!zipRefs.value.length) return;
   try {
-    const response = await fetch("/infinite_canvas/api/package", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refs: zipRefs.value, name: props.label || "assets" }),
-    });
+    const response = await packageAssets(zipRefs.value, props.label || "assets");
     if (!response.ok) throw new Error("打包失败");
     saveBlob(await response.blob(), `${props.label || "assets"}.zip`);
   } catch (error) {

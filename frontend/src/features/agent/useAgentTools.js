@@ -6,6 +6,9 @@
  */
 import { inject } from "vue";
 import { toast } from "../../shared/useToast.js";
+import { fetchAssets } from "../library/api.js";
+import { fetchWorkflowFields } from "../../shared/api/workflows.js";
+import { reportToolResult, stopAgent } from "./api.js";
 
 export function useAgentTools() {
   const graph = inject("canvasGraph");
@@ -59,30 +62,22 @@ function nodeNotFound(title) {
 // 按文件名从素材库取回 File 对象（input / output 都找）
 async function fetchAssetFile(filename) {
   for (const type of ["input", "output"]) {
-    const res = await fetch(
-      `/infinite_canvas/api/library/assets?type=${type}&q=${encodeURIComponent(filename)}&limit=10`
-    );
-    const data = await res.json().catch(() => null);
+    const params = new URLSearchParams({ type, q: filename, limit: "10" });
+    const data = await fetchAssets(params).catch(() => null);
     const hit = (data?.files || []).find((a) => a.filename === filename);
     if (!hit) continue;
     // 原图走 ComfyUI 的 /view 接口
-    const params = new URLSearchParams({
+    const viewParams = new URLSearchParams({
       filename: hit.filename,
       subfolder: hit.subfolder || "",
       type: hit.type || type,
     });
-    const fileRes = await fetch(`/view?${params.toString()}`);
+    const fileRes = await fetch(`/view?${viewParams.toString()}`);
     if (!fileRes.ok) continue;
     const blob = await fileRes.blob();
     return new File([blob], filename, { type: blob.type || "image/png" });
   }
   return null;
-}
-
-async function fetchWorkflowFields(workflow) {
-  const res = await fetch(`/infinite_canvas/api/workflows/${encodeURIComponent(workflow)}/fields`);
-  const data = await res.json();
-  return Array.isArray(data) ? data : data.fields || [];
 }
 
 // 把模型给的值对齐到字段的真实取值：下拉框必须是选项原文。
@@ -295,14 +290,10 @@ async function runToolOp(op) {
   }
   // 把执行结果回传后端，唤醒挂起的工具循环
   try {
-    await fetch("/infinite_canvas/api/agent/tool-result", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        canvas: graph.canvasIdOf?.() || "",
-        command_id: op.commandId,
-        result,
-      }),
+    await reportToolResult({
+      canvas: graph.canvasIdOf?.() || "",
+      command_id: op.commandId,
+      result,
     });
   } catch {
     /* 回传失败时后端会超时，不影响前端展示 */
@@ -315,14 +306,10 @@ function dismissOps(ops) {
   for (const op of ops || []) {
     if (op.state !== "pending") continue;
     op.state = "dismissed";
-    fetch("/infinite_canvas/api/agent/tool-result", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        canvas: graph.canvasIdOf?.() || "",
-        command_id: op.commandId,
-        result: { dismissed: true, message: "用户忽略了该操作，没有执行" },
-      }),
+    reportToolResult({
+      canvas: graph.canvasIdOf?.() || "",
+      command_id: op.commandId,
+      result: { dismissed: true, message: "用户忽略了该操作，没有执行" },
     }).catch(() => {});
   }
 }
@@ -332,11 +319,7 @@ async function stopGenerating(msg) {
   if (!msg.generating || msg.stopping) return;
   msg.stopping = true;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/stop", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ canvas: graph.canvasIdOf?.() || "" }),
-    });
+    const res = await stopAgent({ canvas: graph.canvasIdOf?.() || "" });
     const data = await res.json().catch(() => ({}));
     if (data.action === "idle") {
       // 任务其实已经跑完了，只是结果还没推下来：等 SSE 推 result，别把卡片清早了

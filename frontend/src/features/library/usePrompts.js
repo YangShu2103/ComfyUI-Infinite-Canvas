@@ -3,6 +3,14 @@ import { PROMPT_DRAG_TYPE } from "../../shared/assetDrag.js";
 import { confirm } from "../../shared/confirm.js";
 import { toast } from "../../shared/useToast.js";
 import { useLibrary } from "./useLibrary.js";
+import {
+  createPrompt,
+  deletePrompt,
+  fetchPrompts,
+  renamePrompt,
+  reorderPrompts,
+  updatePrompt,
+} from "./api.js";
 
 const { captureActive, insertPrompt, targetCount } = useLibrary();
 
@@ -45,8 +53,7 @@ export const footerHint = computed(() => {
 
 export async function loadPrompts() {
   try {
-    const response = await fetch("/infinite_canvas/api/library/prompts");
-    const data = await response.json();
+    const data = await fetchPrompts();
     prompts.value = data.prompts || [];
   } catch {
     prompts.value = [];
@@ -58,12 +65,11 @@ export async function addPrompt() {
   if (!text || saving.value) return;
   saving.value = true;
   try {
-    const response = await fetch("/infinite_canvas/api/library/prompts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: draftName.value.trim(), text, type: draftType.value }),
+    const data = await createPrompt({
+      name: draftName.value.trim(),
+      text,
+      type: draftType.value,
     });
-    const data = await response.json();
     if (data.prompts) prompts.value = data.prompts;
     draft.value = "";
     draftName.value = "";
@@ -106,15 +112,7 @@ export async function saveName(item) {
   const name = nameDraft.value.trim();
   if (name === (item.name || "")) return;
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/library/prompts/${encodeURIComponent(item.id)}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
-      }
-    );
-    const data = await response.json();
+    const data = await renamePrompt(item.id, name);
     if (data.prompts) prompts.value = data.prompts;
   } catch {
     // 改名失败保持原样，下次打开面板会重新拉取
@@ -130,11 +128,7 @@ export async function removePrompt(item) {
   });
   if (!ok) return;
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/library/prompts/${encodeURIComponent(item.id)}`,
-      { method: "DELETE" }
-    );
-    const data = await response.json();
+    const data = await deletePrompt(item.id);
     if (data.prompts) prompts.value = data.prompts;
   } catch {
     // 删除失败就保持原样
@@ -229,12 +223,7 @@ async function reorderPrompt(movingId, targetId, after) {
   list.splice(to, 0, moved);
   prompts.value = list;
   try {
-    const response = await fetch("/infinite_canvas/api/library/prompts/order", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: list.map((entry) => entry.id) }),
-    });
-    const data = await response.json();
+    const data = await reorderPrompts(list.map((entry) => entry.id));
     if (data.prompts) prompts.value = data.prompts;
   } catch {
     // 保存失败保持本地顺序，下次打开面板会重新拉取
@@ -269,16 +258,8 @@ async function changePromptType(item, type) {
     entry.id === item.id ? { ...entry, type } : entry
   );
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/library/prompts/${encodeURIComponent(item.id)}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type }),
-      }
-    );
-    const data = await response.json();
-    if (data.prompts) prompts.value = data.prompts;
+    const data = await updatePrompt(item.id, { type });
+    if (data?.prompts) prompts.value = data.prompts;
   } catch {
     // 失败时保留本地修改，下次打开面板会重新拉取
   }

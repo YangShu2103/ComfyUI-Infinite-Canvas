@@ -162,6 +162,7 @@ import {
   isTextType,
   toNumber as toNum,
 } from "../utils/fieldType.js";
+import { fetchNodeInputs } from "../../../shared/api/workflows.js";
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -247,11 +248,7 @@ async function loadDefOptions() {
   const type = String(props.nodeType || "");
   if (type !== AUTO_OPTION_TYPE) return;
   try {
-    const response = await fetch(
-      `/infinite_canvas/api/node-inputs?class_type=${encodeURIComponent(type)}`
-    );
-    if (!response.ok) return;
-    const data = await response.json();
+    const data = await fetchNodeInputs(type);
     const map = (data && data.options) || {};
     defOptions.value = map;
     // 未配置过的宽高比输入直接按「下拉框」呈现，选项也自动填好

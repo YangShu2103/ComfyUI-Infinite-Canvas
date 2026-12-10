@@ -394,6 +394,7 @@ import { computed, reactive, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { loadAgentConfig } from "../useAgent.js";
+import { fetchAgentConfig, fetchAgentModels, saveAgentConfig } from "../api.js";
 import { toast } from "../../../shared/useToast.js";
 
 const key = "agent-settings";
@@ -449,10 +450,8 @@ async function load() {
   message.value = "";
   error.value = false;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/config");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `读取失败（${res.status}）`);
-    resetDraft(data);
+    const data = await fetchAgentConfig();
+    resetDraft(data || {});
   } catch (err) {
     error.value = true;
     message.value = err.message || "读取失败";
@@ -605,19 +604,13 @@ async function pullModels() {
   message.value = "";
   error.value = false;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/models", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // 用表单里当前未保存的地址 / key：用户常常改完就点拉取
-      body: JSON.stringify({
-        provider: active.value.id,
-        base_url: active.value.base_url,
-        api_key: active.value.api_key,
-      }),
+    const data = await fetchAgentModels({
+      provider: active.value.id,
+      base_url: active.value.base_url,
+      api_key: active.value.api_key,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !Array.isArray(data?.models) || !data.models.length) {
-      throw new Error(data?.error || `拉取失败（${res.status}）`);
+    if (!Array.isArray(data?.models) || !data.models.length) {
+      throw new Error("拉取失败");
     }
     const before = active.value.models.length;
     for (const name of data.models) {
@@ -641,37 +634,31 @@ async function save() {
   message.value = "";
   error.value = false;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        providers: draft.providers.map((p) => ({
-          id: p.id,
-          name: p.name,
-          base_url: p.base_url,
-          api_key: p.api_key,
-          models: p.models,
-          thinking_models: p.thinking_models || [],
-          vision: !!p.vision,
-          context_turns: Number(p.context_turns) || 10,
-          context_tokens: Number(p.context_tokens) || 128,
-          max_tokens: Number(p.max_tokens) || 0,
-          tool_rounds: Number(p.tool_rounds) || 8,
-          // 留空要发 null，不能发 ""（后端会当成没填）
-          temperature: p.temperature === "" ? null : p.temperature,
-          top_p: p.top_p === "" ? null : p.top_p,
-          top_k: Number(p.top_k) || 0,
-          thinking_param: p.thinking_param || "enable_thinking",
-          thinking_values: p.thinking_values || [],
-          thinking_default: p.thinking_default || "",
-        })),
-        default: draft.default,
-      }),
+    const data = await saveAgentConfig({
+      providers: draft.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        base_url: p.base_url,
+        api_key: p.api_key,
+        models: p.models,
+        thinking_models: p.thinking_models || [],
+        vision: !!p.vision,
+        context_turns: Number(p.context_turns) || 10,
+        context_tokens: Number(p.context_tokens) || 128,
+        max_tokens: Number(p.max_tokens) || 0,
+        tool_rounds: Number(p.tool_rounds) || 8,
+        // 留空要发 null，不能发 ""（后端会当成没填）
+        temperature: p.temperature === "" ? null : p.temperature,
+        top_p: p.top_p === "" ? null : p.top_p,
+        top_k: Number(p.top_k) || 0,
+        thinking_param: p.thinking_param || "enable_thinking",
+        thinking_values: p.thinking_values || [],
+        thinking_default: p.thinking_default || "",
+      })),
+      default: draft.default,
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.error || `保存失败（${res.status}）`);
     // 用后端回写的版本覆盖草稿：里面的 key 已经换回密文，再点保存不会覆盖真 key
-    resetDraft(data);
+    resetDraft(data || {});
     await loadAgentConfig();
     toast.success("模型配置已保存");
   } catch (err) {

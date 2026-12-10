@@ -15,9 +15,9 @@
 import { computed, reactive } from "vue";
 import { keyOf } from "../utils/keys.js";
 import { GESTURE_TOKENS, keyLabel, SHORTCUT_GROUPS } from "./shortcuts.js";
+import { fetchKeymap, saveKeymap } from "../api/keymap.js";
 
 const STORAGE_KEY = "infinite-canvas:keymap";
-const API_PATH = "/infinite_canvas/api/keymap";
 // 改键是零碎操作，攒一下再发：连着改三个键只写一次后端
 const SAVE_DELAY = 500;
 const MODIFIERS = ["Mod", "Ctrl", "Alt", "Shift"];
@@ -91,11 +91,7 @@ async function pushRemote() {
   saveTimer = 0;
   if (typeof fetch !== "function") return;
   try {
-    await fetch(API_PATH, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ts: stamp, overrides }),
-    });
+    await saveKeymap({ ts: stamp, overrides });
   } catch {
     // 后端不可用就只留本地，下次改动会再试
   }
@@ -117,9 +113,7 @@ export async function hydrateKeymap() {
   if (typeof fetch !== "function") return;
   let remote;
   try {
-    const response = await fetch(API_PATH, { headers: { Accept: "application/json" } });
-    if (!response.ok) return;
-    const data = await response.json();
+    const data = await fetchKeymap();
     remote = { ts: Number(data?.ts) || 0, overrides: sanitizeOverrides(data?.overrides) };
   } catch {
     return;

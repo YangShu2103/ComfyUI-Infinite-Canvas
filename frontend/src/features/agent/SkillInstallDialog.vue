@@ -84,6 +84,7 @@ import FloatingWindow from "../../ui/FloatingWindow.vue";
 import { loadSkills } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
 import { SKILL_MODES } from "./utils/skillModes.js";
+import { commitSkill, installSkill } from "./api.js";
 import "./styles/dialog.css";
 
 // 装完之后「立即切换」交给父级：切技能要顺手关掉输入区的菜单、插一条分隔线
@@ -125,7 +126,7 @@ async function onPack(event) {
   conflict.value = false;
   busy.value = true;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/skills/install", { method: "POST", body: form });
+    const res = await installSkill(form);
     const data = await res.json();
     if (!res.ok || !data.token) {
       toast.error(data.error || "技能包解析失败");
@@ -150,17 +151,13 @@ async function commit({ force = false, rename = false } = {}) {
   // 改名并存：只在原 id 后面加后缀，用户还能再手改一次
   const id = rename ? `${skillId.value || stage.value.skill.id}-2` : skillId.value;
   try {
-    const res = await fetch("/infinite_canvas/api/agent/skills/commit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const res = await commitSkill({
         token: stage.value.token,
         id,
         name: skillName.value,
         mode: skillMode.value,
         force,
-      }),
-    });
+      });
     const data = await res.json();
     if (res.status === 409) {
       conflict.value = true;

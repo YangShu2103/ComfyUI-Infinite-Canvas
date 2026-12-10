@@ -6,6 +6,9 @@ import { mediaUrl, mediaThumbUrl, guessKind, newId, mediaKeyOf } from "./mediaUt
 import { NODE_WIDTH, NODE_HEIGHT, PROMPT_WIDTH, PROMPT_HEIGHT } from "./constants.js";
 import { defaultWorkflow } from "./workflowCache.js";
 import { notifyDone } from "./domNotice.js";
+import { fetchWorkflowFields } from "../../../shared/api/workflows.js";
+import { abortPrompt as abortPromptRequest, fetchQueueHistory } from "../../../shared/api/queue.js";
+import { fetchPromptResult, submitPrompt } from "../api.js";
 
 export function useGraphExecution({
   flow,
@@ -250,10 +253,7 @@ export function useGraphExecution({
   async function hydratePreviewNodes(nodeId, promptId, workflow) {
     if (!workflow) return;
     try {
-      const response = await fetch(
-        `/infinite_canvas/api/workflows/${encodeURIComponent(workflow)}/fields`
-      );
-      const data = await response.json();
+      const data = await fetchWorkflowFields(workflow);
       const state = runStates[nodeId];
       // 期间任务可能已经结束或换成了新任务
       if (!state || state.promptId !== promptId) return;
@@ -306,15 +306,7 @@ export function useGraphExecution({
   }
 
   async function submitExecution(payload) {
-    const response = await fetch("/infinite_canvas/api/execute", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...payload, clientId }),
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new Error((data && data.error) || `运行失败（${response.status}）`);
-    }
+    const data = await submitPrompt({ ...payload, clientId });
     if (!data || !data.prompt_id) throw new Error("ComfyUI 未返回任务 id");
     return {
       promptId: data.prompt_id,
@@ -499,8 +491,7 @@ export function useGraphExecution({
     if (settledPrompts.has(promptId) || !promptNodes.has(promptId)) return;
     let data = null;
     try {
-      const response = await fetch(`/infinite_canvas/api/prompts/${encodeURIComponent(promptId)}`);
-      data = await response.json().catch(() => null);
+      data = await fetchPromptResult(promptId);
     } catch {
       return;
     }
@@ -629,8 +620,7 @@ export function useGraphExecution({
     // 先跟 ComfyUI 核对一遍，只恢复它还在跟踪的任务，避免恢复出永远跑不完的假状态
     let known = null;
     try {
-      const response = await fetch("/infinite_canvas/api/queue/history?limit=200");
-      const data = await response.json();
+      const data = await fetchQueueHistory(200);
       known = new Set(
         [...(data.running || []), ...(data.pending || []), ...(data.items || [])].map(
           (item) => item.promptId
@@ -671,12 +661,7 @@ export function useGraphExecution({
     const promptId = clearRunState(nodeId);
     if (!promptId) return "";
     try {
-      const response = await fetch("/infinite_canvas/api/queue/abort", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt_id: promptId }),
-      });
-      const data = await response.json().catch(() => null);
+      const data = await abortPromptRequest(promptId);
       return (data && data.action) || "";
     } catch {
       return "";

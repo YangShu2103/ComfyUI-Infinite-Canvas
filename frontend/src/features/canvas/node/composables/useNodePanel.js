@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { matchShortcut } from "../../../../shared/keyboard/keymap.js";
 import { toast } from "../../../../shared/useToast.js";
 import { useLibrary } from "../../../library/useLibrary.js";
+import { fetchWorkflows } from "../../../../shared/api/workflows.js";
 
 // 提示词输入框高度：默认 3 行文字（含底部 44px 的浮动底栏），拖动底边横条调整
 const PROMPT_MIN_H = 106;
@@ -129,8 +130,7 @@ export function useNodePanel({
 
   async function loadWorkflowNames() {
     try {
-      const response = await fetch("/infinite_canvas/api/workflows");
-      const data = await response.json();
+      const data = await fetchWorkflows();
       workflowNames.value = (data.workflows || []).map((item) => item.name);
     } catch {
       workflowNames.value = [];

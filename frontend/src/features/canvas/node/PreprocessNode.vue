@@ -526,6 +526,7 @@ import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { toast } from "../../../shared/useToast.js";
 import { resolutionSize } from "../utils/bbox.js";
 import { matchShortcut } from "../../../shared/keyboard/keymap.js";
+import { fetchWorkflowFields, fetchWorkflows } from "../../../shared/api/workflows.js";
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -568,7 +569,7 @@ function onLeave() {
 }
 
 onBeforeUnmount(() => {
-  stopResize();
+  // 缩放会话的 window 监听由 useNodeShell 自己收尾，这里只清预览定时器
   clearTimeout(previewTimer);
 });
 
@@ -743,8 +744,7 @@ const fieldRequests = new Map();
 
 async function loadWorkflowNames() {
   try {
-    const response = await fetch("/infinite_canvas/api/workflows");
-    const data = await response.json();
+    const data = await fetchWorkflows();
     workflowNames.value = (data.workflows || []).map((item) => item.name);
   } catch {
     workflowNames.value = [];
@@ -755,10 +755,7 @@ async function ensureFields(name) {
   if (!name || fieldsByWorkflow.value[name] || fieldRequests.has(name)) return;
   const request = (async () => {
     try {
-      const response = await fetch(
-        `/infinite_canvas/api/workflows/${encodeURIComponent(name)}/fields`
-      );
-      const data = await response.json();
+      const data = await fetchWorkflowFields(name);
       fieldsByWorkflow.value = {
         ...fieldsByWorkflow.value,
         [name]: (data.fields || []).map((field) => ({

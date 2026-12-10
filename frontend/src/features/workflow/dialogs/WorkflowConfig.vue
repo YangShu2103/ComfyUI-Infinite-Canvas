@@ -149,12 +149,21 @@ import { isTextType } from "../utils/fieldType.js";
 import { toast } from "../../../shared/useToast.js";
 import { confirm } from "../../../shared/confirm.js";
 import { autoFieldsOf } from "../utils/autoFields.js";
+import {
+  deleteWorkflow,
+  fetchWorkflow,
+  fetchWorkflowFields,
+  fetchWorkflows,
+  importWorkflow,
+  reorderWorkflows,
+  saveWorkflowFields,
+} from "../../../shared/api/workflows.js";
+import { abortPrompt as abortPromptRequest } from "../../../shared/api/queue.js";
+import { fetchPromptResult, submitPrompt } from "../../canvas/api.js";
 
 const key = "workflow";
 const title = "工作流配置";
 const visible = computed(() => isDialogOpen(key));
-
-const API = "/infinite_canvas/api";
 
 const workflows = ref([]);
 const currentName = ref("");
@@ -224,27 +233,13 @@ const inspectFields = computed(() =>
   fields.value.filter((field) => String(field.nodeId) === inspecting.value)
 );
 
-async function request(path, options) {
-  const response = await fetch(`${API}${path}`, options);
-  const text = await response.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
-  if (!response.ok) {
-    throw new Error((data && data.error) || `请求失败（${response.status}）`);
-  }
-  if (data === null) throw new Error("接口无响应，请在 ComfyUI 中打开本页面");
-  return data;
-}
+
 
 // notifyChange：列表真的变了（上传 / 删除 / 排序回滚）才通知画布。
 // 只是打开对话框刷新一遍列表时不用通知，否则所有展开的节点面板会被白刷一次
 async function loadWorkflows(notifyChange = false) {
   try {
-    const data = await request("/workflows");
+    const data = await fetchWorkflows();
     workflows.value = data.workflows || [];
     const exists = workflows.value.some((item) => item.name === currentName.value);
     if (!exists) {
@@ -289,11 +284,7 @@ async function onDrop(event, index) {
   workflows.value = list;
 
   try {
-    const data = await request("/workflows/order", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ names: list.map((item) => item.name) }),
-    });
+    const data = await reorderWorkflows(list.map((item) => item.name));
     if (data.workflows) workflows.value = data.workflows;
     toast("顺序已保存");
     // 通知画布：新节点默认工作流跟着变
@@ -311,7 +302,7 @@ function onDragEnd() {
 
 async function selectWorkflow(name) {
   try {
-    const data = await request(`/workflows/${encodeURIComponent(name)}`);
+    const data = await fetchWorkflow(name);
     currentName.value = data.name;
     currentWorkflow.value = data.workflow;
     inspecting.value = "";
@@ -352,7 +343,7 @@ function withPrimaryDefault(list) {
 
 async function loadFields(name) {
   try {
-    const data = await request(`/workflows/${encodeURIComponent(name)}/fields`);
+    const data = await fetchWorkflowFields(name);
     fields.value = withPrimaryDefault(data.fields || []);
   } catch (err) {
     fields.value = [];
@@ -468,11 +459,7 @@ function openNodeFields(nodeId) {
 async function saveFields() {
   if (!currentName.value) return;
   try {
-    const data = await request(`/workflows/${encodeURIComponent(currentName.value)}/fields`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fields: fields.value }),
-    });
+    const data = await saveWorkflowFields(currentName.value, fields.value);
     fields.value = data.fields || [];
     fieldsDirty.value = false;
     toast("配置已保存");
@@ -508,11 +495,7 @@ async function onFiles(event) {
         throw new Error(`${file.name} 不是 ComfyUI API 格式工作流`);
       }
       const name = file.name.replace(/\.json$/i, "");
-      const saved = await request("/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, workflow }),
-      });
+      const saved = await importWorkflow(name, workflow);
       await loadWorkflows(true);
       await selectWorkflow(saved.name);
       // 新导入的工作流没有字段配置，按白名单把常用参数自动启用，省得一个个勾。
@@ -541,7 +524,7 @@ async function removeWorkflow() {
   });
   if (!ok) return;
   try {
-    await request(`/workflows/${encodeURIComponent(currentName.value)}`, { method: "DELETE" });
+    await deleteWorkflow(currentName.value);
     currentName.value = "";
     currentWorkflow.value = null;
     fields.value = [];
@@ -618,11 +601,7 @@ function itemsFromRefs(refs) {
 }
 
 function submitExecution(payload) {
-  return request("/execute", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).then((data) => ({
+  return submitPrompt(payload).then((data) => ({
     promptId: data.prompt_id,
     previewNodes: (data.preview_nodes || []).map(String),
   }));
@@ -668,7 +647,7 @@ function trackPrompt(nodeId, promptId) {
     if (!runStates[nodeId]) return;
     let data = null;
     try {
-      data = await request(`/prompts/${encodeURIComponent(promptId)}`);
+      data = await fetchPromptResult(promptId);
     } catch (err) {
       // 轮询偶发失败不终止：接口本身会等 6 秒才返回 running
     }
@@ -705,11 +684,7 @@ async function abortPrompt(nodeId) {
   }
   if (!promptId) return;
   try {
-    await request("/queue/abort", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt_id: promptId }),
-    });
+    await abortPromptRequest(promptId);
   } catch (err) {
     // 任务可能已经结束，取消失败不用打扰用户
   }

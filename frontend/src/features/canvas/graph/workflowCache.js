@@ -1,13 +1,14 @@
 // 工作流列表缓存：新节点默认用列表里的第一个，配置页改顺序后自动失效重拉。
 // 工作流列表顺序由「工作流配置」维护，新节点默认用列表里的第一个
+import { fetchWorkflows } from "../../../shared/api/workflows.js";
+
 let workflowNames = [];
 let workflowsLoaded = false;
 
 async function loadWorkflowNames(force = false) {
   if (workflowsLoaded && !force) return workflowNames;
   try {
-    const response = await fetch("/infinite_canvas/api/workflows");
-    const data = await response.json();
+    const data = await fetchWorkflows();
     workflowNames = (data.workflows || []).map((item) => item.name);
   } catch {
     workflowNames = [];

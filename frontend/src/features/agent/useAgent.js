@@ -4,6 +4,19 @@
  */
 import { ref } from "vue";
 import { toast } from "../../shared/useToast.js";
+import {
+  createAgentSession,
+  deleteAgentSession,
+  fetchAgentConfig,
+  fetchAgentSession,
+  fetchAgentSessions,
+  fetchSkillDetail as fetchSkillDetailApi,
+  fetchSkillFile as fetchSkillFileApi,
+  fetchSkills,
+  removeSkillItem,
+  saveSkill as saveSkillApi,
+  updateAgentSession,
+} from "./api.js";
 
 export const sessions = ref([]); // [{id, name, updated, count}]
 export const currentId = ref(""); // 当前会话 id，空串表示还没建
@@ -50,9 +63,8 @@ export function skillNameOf(id) {
 
 export async function loadSkills() {
   try {
-    const res = await fetch("/infinite_canvas/api/agent/skills");
-    const data = await res.json();
-    skills.value = data.skills || [];
+    const data = await fetchSkills();
+    skills.value = data?.skills || [];
     // 正在用的技能被删掉了：退回画布助手，别留一个后端认不出的 id
     if (!skills.value.some((item) => item.id === currentSkill.value)) {
       currentSkill.value = "canvas";
@@ -74,42 +86,24 @@ export function setSkill(id) {
 
 /** 管理界面用：读某个技能的正文和文件清单 */
 export async function fetchSkillDetail(id) {
-  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "读取技能失败");
-  return data;
+  return fetchSkillDetailApi(id);
 }
 
 /** 详情面板里点开单个文件看内容 */
 export async function fetchSkillFile(id, path) {
-  const res = await fetch(
-    `/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`
-  );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "读取文件失败");
-  return data;
+  return fetchSkillFileApi(id, path);
 }
 
 /** 改已装技能的名字 / 模式 */
 export async function saveSkill(id, { name = "", mode = "" } = {}) {
-  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, mode }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "保存失败");
+  const data = await saveSkillApi(id, { name, mode });
   await loadSkills();
   return data.skill;
 }
 
 /** 删除已装技能；删掉的正好是当前技能时，切回画布助手并落盘 */
 export async function removeSkill(id) {
-  const res = await fetch(`/infinite_canvas/api/agent/skills/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "删除失败");
+  await removeSkillItem(id);
   const wasCurrent = currentSkill.value === id;
   // loadSkills 会把失效的 currentSkill 归到 canvas，这里只需把结果落盘
   await loadSkills();
@@ -161,9 +155,8 @@ function fallbackPick() {
 /** 拉取所有连接 + 默认模型；面板挂载和配置弹窗保存后都要刷一次 */
 export async function loadAgentConfig() {
   try {
-    const res = await fetch("/infinite_canvas/api/agent/config");
-    const data = await res.json();
-    providers.value = data.providers || [];
+    const data = await fetchAgentConfig();
+    providers.value = data?.providers || [];
     agentDefault.value = data.default || { provider: "", model: "" };
     // 当前选中的连接 / 模型被删了（在设置里删了连接）：退回默认，别留一个发不出去的选择
     const selected = providerById(currentProvider.value);
@@ -322,9 +315,8 @@ export function setStreamController(value) {
 /** 拉会话列表；currentId 不在列表里时自动选最近更新的一个 */
 export async function loadSessions() {
   try {
-    const res = await fetch("/infinite_canvas/api/agent/sessions");
-    const data = await res.json();
-    sessions.value = data.sessions || [];
+    const data = await fetchAgentSessions();
+    sessions.value = data?.sessions || [];
     if (!currentId.value) {
       // 刚点过「新建对话」就保持空对话，不要替用户挑一个旧会话
       if (!freshSession.value) currentId.value = sessions.value[0]?.id || "";
@@ -369,8 +361,7 @@ export async function switchSession(id, force = false) {
   // 读回来之前先标成「没加载」，避免这期间发出的落盘把服务端历史冲掉
   messagesLoaded.value = false;
   try {
-    const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`);
-    const data = await res.json();
+    const data = await fetchAgentSession(id);
     // 会话绑定的模型：切回来就恢复当时用的那个，历史的模型标注也不会错。
     // 连接 / 模型后来被删掉的话，退回这个连接的默认模型
     const saved = providerById(data.provider);
@@ -445,12 +436,7 @@ export function newSession() {
 export async function createSession({ name = "" } = {}) {
   newSession();
   try {
-    const res = await fetch("/infinite_canvas/api/agent/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name || "新对话" }),
-    });
-    const data = await res.json();
+    const data = await createAgentSession({ name: name || "新对话" });
     if (!data || !data.id) return;
     currentId.value = data.id;
     setFresh(false);
@@ -466,12 +452,7 @@ export async function renameSession(id, name) {
   const previous = item?.name;
   if (item) item.name = name;
   try {
-    const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    if (!res.ok) throw new Error("bad status");
+    await updateAgentSession(id, { name });
     toast(`已改名为「${name}」`);
   } catch {
     // 落盘失败就退回原名，别让界面显示一个服务端没有的名字
@@ -486,10 +467,7 @@ export async function removeSession(id) {
   const name = sessions.value.find((s) => s.id === id)?.name || "对话";
   let ok = true;
   try {
-    const res = await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-    ok = res.ok;
+    await deleteAgentSession(id);
   } catch {
     ok = false;
     /* 删不掉也照删本地 */
@@ -588,19 +566,16 @@ export async function flushMessages() {
   try {
     let id = currentId.value;
     if (!id) {
-      const res = await fetch("/infinite_canvas/api/agent/sessions", { method: "POST" });
-      id = (await res.json()).id;
+      const created = await createAgentSession();
+      id = created?.id;
+      if (!id) return;
       currentId.value = id;
       // 流式期间 currentId 还是空的，用量没处存；会话一建出来就补上
       rememberUsage(usage.value);
       // 新会话已经在服务端建好了，不再是「空对话」状态
       setFresh(false);
     }
-    await fetch(`/infinite_canvas/api/agent/sessions/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    await updateAgentSession(id, body);
     // 空列表已经写回去了，下次不必再为「清空」跑一趟
     emptyDirty = false;
     await loadSessions();

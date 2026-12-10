@@ -1,5 +1,7 @@
 import { ref } from "vue";
 
+import { fetchLoras } from "./api.js";
+
 // LoRA 列表全站共用一份（ND Super LoRA Loader 的可选项），多个节点只拉一次
 const loras = ref([]);
 let pending = null;
@@ -10,8 +12,7 @@ export function useLoras() {
     if (pending) return pending;
     pending = (async () => {
       try {
-        const response = await fetch("/infinite_canvas/api/loras");
-        const data = await response.json();
+        const data = await fetchLoras();
         loras.value = Array.isArray(data?.loras) ? data.loras : [];
       } catch {
         loras.value = [];

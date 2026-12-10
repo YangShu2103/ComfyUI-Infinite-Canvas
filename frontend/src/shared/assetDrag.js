@@ -1,5 +1,6 @@
 // 素材 / 提示词的拖拽协议：拖拽双方（资产库面板、对话面板、画布节点）必须用同一套类型，
 // 所以放在共享层，谁都不必去引另一个 feature 的实现
+import { propertyAction } from "../features/library/api.js";
 
 // 从资产库拖进画布时用的私有类型，避免和系统文件、节点素材混淆
 export const FILE_ASSET_DRAG_TYPE = "application/x-infinite-canvas-file-asset";
@@ -17,13 +18,8 @@ export async function propertyToInput(refs) {
       continue;
     }
     try {
-      const response = await fetch("/infinite_canvas/api/library/property/use", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ canvas: ref.canvas || "", path: ref.path || "" }),
-      });
-      const data = await response.json();
-      if (response.ok && data.filename) {
+      const data = await propertyAction("use", { canvas: ref.canvas || "", path: ref.path || "" });
+      if (data?.filename) {
         out.push({ filename: data.filename, subfolder: "", type: "input", name: data.name });
       }
     } catch {

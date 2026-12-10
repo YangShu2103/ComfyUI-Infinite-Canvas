@@ -1,5 +1,7 @@
 import { computed, ref, watch } from "vue";
 
+import { fetchSystemStats, freeMemoryRequest } from "./api.js";
+
 // 显存 / 内存胶囊：菜单里打开开关后常驻在胶囊行最左边，每 3 秒问一次后端
 // （后端转发 ComfyUI /system_stats）。模块级单例，开关状态记在浏览器本地
 
@@ -53,9 +55,7 @@ export const memTip = computed(() => {
 
 export async function loadMemStats() {
   try {
-    const response = await fetch("/infinite_canvas/api/system-stats");
-    if (!response.ok) throw new Error(String(response.status));
-    memStats.value = await response.json();
+    memStats.value = await fetchSystemStats();
     memError.value = false;
   } catch {
     memError.value = true;
@@ -102,8 +102,7 @@ export async function freeMemory() {
   freeState.value = "busy";
   clearTimeout(freeTimer);
   try {
-    const response = await fetch("/infinite_canvas/api/free", { method: "POST" });
-    if (!response.ok) throw new Error(String(response.status));
+    await freeMemoryRequest();
     freeState.value = "done";
     // 清理完数字要立刻降下来，不等下一次轮询
     if (memPill.value) loadMemStats();

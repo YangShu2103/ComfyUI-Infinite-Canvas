@@ -1,6 +1,11 @@
 // 时间线导出：后端合成 MP4（2 视频轨 + 2 音频轨），这里负责提交任务、轮询进度，
 // 完成后把产物作为媒体派生一个下游节点。
 import { computed, ref, watch } from "vue";
+import {
+  cancelTimelineExport,
+  fetchTimelineExport,
+  startTimelineExport,
+} from "../../../api.js";
 
 export function useTimelineExport({ nodeId, graph, tl, totalDuration, trackOff, clipItem, clipName }) {
   // 导出任务按节点 id 记住：节点被画布裁掉（缩小 / 移出视野）再回来时继续轮询，
@@ -94,13 +99,8 @@ export function useTimelineExport({ nodeId, graph, tl, totalDuration, trackOff, 
 
     exportState.value = { status: "running", progress: 0, stage: "提交中", message: "" };
     try {
-      const response = await fetch("/infinite_canvas/api/timeline/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.jobId) throw new Error(data?.error || "导出任务创建失败");
+      const data = await startTimelineExport(payload);
+      if (!data.jobId) throw new Error("导出任务创建失败");
       exportJobId = data.jobId;
       pollExport();
     } catch (error) {
@@ -119,9 +119,7 @@ export function useTimelineExport({ nodeId, graph, tl, totalDuration, trackOff, 
       if (!exportJobId) return;
       const jobId = exportJobId;
       try {
-        const response = await fetch(`/infinite_canvas/api/timeline/export/${jobId}`);
-        const data = await response.json();
-        if (!response.ok) throw new Error(data?.error || "获取导出进度失败");
+        const data = await fetchTimelineExport(jobId);
 
         if (data.status === "running") {
           exportState.value = {
@@ -167,7 +165,7 @@ export function useTimelineExport({ nodeId, graph, tl, totalDuration, trackOff, 
     exportState.value = { status: "idle", progress: 0, stage: "", message: "" };
     if (!jobId) return;
     try {
-      await fetch(`/infinite_canvas/api/timeline/export/${jobId}/cancel`, { method: "POST" });
+      await cancelTimelineExport(jobId);
     } catch {
       // 取消失败也不影响前端状态，任务最多在后台跑完
     }

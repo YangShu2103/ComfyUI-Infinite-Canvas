@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 import { FILE_ASSET_DRAG_TYPE } from "../../shared/assetDrag.js";
 import { closePreview } from "./useAssetPreview.js";
+import { fetchAssets as fetchAssetsApi } from "./api.js";
 
 // 「最新素材」网格：拉取、分页、缩略图地址、多选拖拽都在这里。
 // 模块级单例：面板关掉再打开保留滚动位置与选择，节点侧也能复用同一套地址规则
@@ -36,9 +37,7 @@ function fetchAssets(offset, assetKind, assetCategory) {
     // 画布里的资产库不展示文本文件，后端在分页前就剔掉，total 才不会多算
     hide: "text",
   });
-  return fetch(`/infinite_canvas/api/library/assets?${params.toString()}`).then(
-    (response) => response.json()
-  );
+  return fetchAssetsApi(params);
 }
 
 export async function loadAssets() {

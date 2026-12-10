@@ -1,5 +1,7 @@
 import { ref } from "vue";
 
+import { createPrompt } from "./api.js";
+
 // 右上角「提示词 / 资产库 / 日志」面板与节点提示词框之间共享的状态
 // 模块级单例：App 挂面板，Node 只需要登记自己能接收提示词
 const panel = ref(null); // "shortcut" | "prompt" | "asset" | "log" | null
@@ -137,12 +139,7 @@ export function useLibrary() {
     // 名称取正文开头（折叠空白、截 20 字），面板里还能再改名
     const name = content.replace(/\s+/g, " ").slice(0, 20);
     try {
-      const response = await fetch("/infinite_canvas/api/library/prompts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, text: content, type: "通用" }),
-      });
-      if (!response.ok) return false;
+      await createPrompt({ name, text: content, type: "通用" });
       promptsVersion.value += 1;
       return true;
     } catch {

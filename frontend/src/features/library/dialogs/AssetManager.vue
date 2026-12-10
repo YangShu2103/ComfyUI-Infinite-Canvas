@@ -269,6 +269,12 @@ import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { toast } from "../../../shared/useToast.js";
 import { confirm } from "../../../shared/confirm.js";
+import {
+  deleteAssets,
+  fetchAssetMeta,
+  fetchAssets as fetchAssetsApi,
+  packageAssets,
+} from "../api.js";
 
 const key = "assets";
 const title = "资产管理";
@@ -365,8 +371,7 @@ async function fetchAssets(offset, q = query.value) {
     limit: String(PAGE_LIMIT),
   });
   if (q) params.set("q", q);
-  const response = await fetch(`/infinite_canvas/api/library/assets?${params.toString()}`);
-  return response.json();
+  return fetchAssetsApi(params);
 }
 
 async function reload() {
@@ -412,9 +417,8 @@ async function loadCounts() {
       });
       if (q) params.set("q", q);
       try {
-        const response = await fetch(`/infinite_canvas/api/library/assets?${params.toString()}`);
-        const data = await response.json();
-        return [cat.value, Number(data.total) || 0];
+        const data = await fetchAssetsApi(params);
+        return [cat.value, Number(data?.total) || 0];
       } catch {
         return [cat.value, 0];
       }
@@ -517,12 +521,7 @@ async function removeFiles(files) {
   });
   if (!ok) return;
   try {
-    const response = await fetch("/infinite_canvas/api/library/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refs: refsOf(files) }),
-    });
-    const data = await response.json();
+    const data = await deleteAssets(refsOf(files));
     toast(`已删除 ${Number(data.removed) || 0} 个素材`);
     const removedKeys = new Set(files.map(assetKey));
     if (activeFile.value && removedKeys.has(assetKey(activeFile.value))) {
@@ -549,11 +548,7 @@ async function downloadFiles(files) {
     return;
   }
   try {
-    const response = await fetch("/infinite_canvas/api/package", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refs: refsOf(files), name: `${kind.value}-assets` }),
-    });
+    const response = await packageAssets(refsOf(files), `${kind.value}-assets`);
     if (!response.ok) {
       toast.error("打包失败");
       return;
@@ -623,8 +618,7 @@ async function selectFile(file, event) {
     filename: file.filename,
   });
   try {
-    const response = await fetch(`/infinite_canvas/api/library/meta?${params.toString()}`);
-    const data = await response.json();
+    const data = await fetchAssetMeta(params);
     // 响应回来时可能已经点了别的素材
     if (activeFile.value && assetKey(activeFile.value) === assetKey(file)) {
       metaData.value = data && !data.error ? data : null;

@@ -433,6 +433,7 @@ import { toast } from "../../shared/useToast.js";
 import { openDialog } from "../../shared/dialogState.js";
 import { modeLabel } from "./utils/skillModes.js";
 import { textMeta } from "./utils/agentText.js";
+import { uploadMediaAttachment } from "./api.js";
 // 拖资产库 / 画布节点素材进输入区：载荷和画布那边是同一套私有类型
 import { FILE_ASSET_DRAG_TYPE, propertyToInput } from "../../shared/assetDrag.js";
 import { useOutsideClose } from "./useFloating.js";
@@ -718,13 +719,8 @@ function addPastedText(raw) {
 async function uploadAttachment(file, att) {
   try {
     const dataUrl = await readDataUrl(file);
-    const res = await fetch("/infinite_canvas/api/media/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data: dataUrl, name: file.name }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.filename) throw new Error(data?.error || `上传失败（${res.status}）`);
+    const data = await uploadMediaAttachment(dataUrl, file.name);
+    if (!data?.filename) throw new Error("上传失败");
     att.ref = {
       filename: data.filename,
       subfolder: data.subfolder || "",
