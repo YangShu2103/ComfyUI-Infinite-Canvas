@@ -191,88 +191,29 @@
             {{ name }}
           </button>
         </div>
-        <div v-if="stripItems.length" class="media-strip" @dragover.prevent @wheel="closePreview">
-          <template v-for="entry in stripItems" :key="entry.item.id">
-            <span v-if="entry.sep" class="strip-sep" />
-            <div
-              class="strip-item"
-              :class="{
-                'is-active': entry.group === 'own' && entry.i === index,
-                'is-dragging': isDragging(entry),
-                'is-over': isOver(entry),
-              }"
-              draggable="true"
-              @mouseenter="openPreview($event, entry)"
-              @mouseleave="closePreview"
-              @dragstart="onStripDragStart($event, entry)"
-              @dragover.prevent="onStripDragOver($event, entry)"
-              @drop.prevent="onStripDrop($event, entry)"
-              @dragend="onStripDragEnd"
-              @click.stop="onStripClick(entry)"
-            >
-              <span v-if="entry.item.kind === 'audio'" class="strip-audio">音频</span>
-              <!-- 面板素材条只加载缩略图，原片留给预览和下载；
-                   视频还没生成封面时用占位块，不能把视频地址塞进 <img> -->
-              <template v-else-if="entry.item.kind === 'video'">
-                <img
-                  v-if="videoThumb(entry.item)"
-                  :src="videoThumb(entry.item)"
-                  :alt="entry.item.name"
-                  draggable="false"
-                  loading="lazy"
-                  decoding="async"
-                  @error="onThumbError(entry.item)"
-                  @dragstart.prevent
-                />
-                <span v-else class="strip-thumb-placeholder">▶</span>
-              </template>
-              <img
-                v-else
-                :src="displaySrc(entry.item)"
-                :alt="entry.item.name"
-                draggable="false"
-                loading="lazy"
-                decoding="async"
-                @error="onThumbError(entry.item)"
-                @dragstart.prevent
-              />
-              <span v-if="entry.item.kind === 'video'" class="strip-badge">▶</span>
-              <span v-if="entry.group === 'input'" class="strip-flag" title="上游媒体" />
-              <!-- 自身素材右上角删除按钮；上游素材只读，不提供删除 -->
-              <button
-                v-if="entry.group === 'own' && !preview"
-                class="strip-delete"
-                type="button"
-                title="删除这张素材"
-                @pointerdown.stop
-                @mousedown.stop
-                @click.stop="removeMediaAt(entry.i)"
-              >
-                <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
-                  <path
-                    d="M6 6l12 12M18 6L6 18"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.5"
-                    stroke-linecap="round"
-                  />
-                </svg>
-              </button>
-            </div>
-          </template>
-        </div>
-        <!-- 上游文本节点：不可编辑的展示块，运行时拼在当前提示词前面一起提交 -->
-        <div v-if="upstreamPrompts.length" class="panel-upstream">
-          <div
-            v-for="item in upstreamPrompts"
-            :key="item.id"
-            class="panel-text is-upstream"
-            :title="item.label"
-          >
-            <template v-if="item.text">{{ item.text }}</template>
-            <span v-else class="panel-text-empty">未填写</span>
-          </div>
-        </div>
+    <!-- 面板媒体条（上游 + 自身，可拖动排序）+ 上游文本展示 + 悬停气泡 -->
+    <NodePanelMedia
+      :items="stripItems"
+      :index="index"
+      :preview="preview"
+      :preview-card="previewCard"
+      :upstream-prompts="upstreamPrompts"
+      :video-thumb="videoThumb"
+      :display-src="displaySrc"
+      :is-dragging="isDragging"
+      :is-over="isOver"
+      :preview-thumb="previewThumb"
+      @hover="openPreview"
+      @leave="closePreview"
+      @drag-start="onStripDragStart"
+      @drag-over="onStripDragOver"
+      @drop="onStripDrop"
+      @drag-end="onStripDragEnd"
+      @click="onStripClick"
+      @remove="removeMediaAt"
+      @thumb-error="onThumbError"
+      @bubble-fit="fitPreview"
+    />
 
     <!-- 提示词框：输入区与底部操作条同一个容器 -->
     <NodePromptBox
@@ -322,41 +263,19 @@
       @field-resize-start="startFieldResize"
     />
 
-        <!-- 多 LoRA 加载器：增删/启用/强度/触发词，最终写回 lora_bundle（JSON 字符串） -->
-        <LoraEditor
-          v-for="field in loraFields"
-          :key="field.id"
-          :label="field.label"
-          :hint="`#${field.nodeId} ${field.key}`"
-          :value="valueOf(field)"
-          :open="loraOpenOf(field)"
-          @update="setValue(field, $event)"
-          @toggle="setLoraOpen(field, $event)"
+        <!-- 多 LoRA 加载器 + 边界框：整块占满面板宽度，固定排在参数网格之后 -->
+        <NodePanelExtras
+          :lora-fields="loraFields"
+          :bbox-fields="bboxFields"
+          :value-of="valueOf"
+          :lora-open-of="loraOpenOf"
+          :bbox-value="bboxValue"
+          :bbox-size-of="bboxSizeOf"
+          :bbox-background="bboxBackground"
+          @set-value="setValue"
+          @toggle-lora="setLoraOpen"
+          @save-bbox="saveBbox"
         />
-
-        <!-- 边界框：固定放在所有参数与 LoRA 之后 -->
-        <div v-for="field in bboxFields" :key="field.id" class="panel-bbox">
-          <div class="panel-lora-head panel-bbox-head">
-            <span class="panel-lora-title" :title="`#${field.nodeId} ${field.key}`">
-              {{ field.label }}
-            </span>
-            <span class="panel-bbox-meta">
-              <span class="panel-bbox-size">
-                {{ bboxSizeOf(field).width }} × {{ bboxSizeOf(field).height }}
-              </span>
-              <span>{{ bboxValue(field).__value__.length }} 个框</span>
-              <span class="panel-bbox-tip">拖动创建；选中后可移动、八向缩放，Delete 删除</span>
-            </span>
-          </div>
-          <BboxEditor
-            :value="bboxValue(field)"
-            :width="bboxSizeOf(field).width"
-            :height="bboxSizeOf(field).height"
-            :background-url="bboxBackground(field)"
-            hide-head
-            @update="saveBbox(field, $event)"
-          />
-        </div>
 
         <div
           v-if="data.workflow && !gridFields.length && !loraFields.length && !bboxFields.length"
@@ -391,35 +310,6 @@
         <span class="node-ghost-label">{{ ghost.label }}</span>
       </div>
     </Teleport>
-
-    <!-- 悬停素材条时的快速预览气泡 -->
-    <Teleport to="body">
-      <div
-        v-if="previewCard"
-        class="preview-bubble"
-        :style="{
-          left: `${previewCard.x}px`,
-          top: `${previewCard.y}px`,
-          width: previewCard.ready ? `${previewCard.width}px` : 'auto',
-          height: previewCard.ready ? `${previewCard.height}px` : 'auto',
-          visibility: previewCard.ready ? 'visible' : 'hidden',
-        }"
-      >
-        <!-- 气泡只用缩略图，避免悬停时去拉原片 / 原图 -->
-        <img
-          v-if="previewThumb(previewCard.item)"
-          :src="previewThumb(previewCard.item)"
-          :alt="previewCard.item.name"
-          draggable="false"
-          @load="fitPreview"
-          @error="onThumbError(previewCard.item)"
-        />
-        <div v-else class="preview-bubble-audio">
-          {{ previewCard.item.kind === "video" ? "视频" : "音频" }}
-        </div>
-        <span class="preview-bubble-name">{{ previewCard.item.name }}</span>
-      </div>
-    </Teleport>
   </div>
 </template>
 
@@ -432,8 +322,8 @@ import NodeMediaStack from "./NodeMediaStack.vue";
 import NodeProgress from "./NodeProgress.vue";
 import NodePromptBox from "./NodePromptBox.vue";
 import NodeFieldsGrid from "./NodeFieldsGrid.vue";
-import BboxEditor from "./editors/BboxEditor.vue";
-import LoraEditor from "./editors/LoraEditor.vue";
+import NodePanelMedia from "./NodePanelMedia.vue";
+import NodePanelExtras from "./NodePanelExtras.vue";
 import "./styles/panel-widgets.css";
 import { gestureHeld } from "../../../shared/keyboard/keymap.js";
 import { useNodeMedia } from "./composables/useNodeMedia.js";
@@ -1164,144 +1054,6 @@ const targetConnected = computed(() => !!graph?.connectedTargets?.value?.has(pro
   opacity: 0;
   transform: translateY(-6px);
 }
-/* 面板里的媒体条：展示该节点全部素材，可拖动排序 */
-.media-strip {
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  overflow-x: auto;
-  border: 1px solid var(--c-line);
-  border-radius: 8px;
-  background: var(--c-input-bg);
-}
-.strip-item {
-  position: relative;
-  flex: 0 0 auto;
-  width: 60px;
-  height: 60px;
-  overflow: hidden;
-  border: 1px solid var(--c-line);
-  border-radius: 8px;
-  cursor: grab;
-  transition: border-color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
-}
-.strip-item.is-active {
-  border-color: var(--c-accent);
-}
-.strip-item.is-dragging {
-  opacity: 0.35;
-}
-.strip-item.is-over {
-  transform: translateY(-2px);
-  border-color: var(--c-accent);
-}
-/* 悬停缩略图时的快速预览气泡：尺寸随资源比例，资源铺满整个框 */
-.preview-bubble {
-  position: fixed;
-  z-index: 40;
-  overflow: hidden;
-  border: 1px solid var(--c-line-strong);
-  border-radius: 14px;
-  background: var(--c-surface);
-  box-shadow: 0 18px 44px var(--c-shadow);
-  pointer-events: none;
-}
-.preview-bubble img,
-.preview-bubble video {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: cover;
-}
-.preview-bubble-audio {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  color: var(--c-muted);
-  font-size: 13px;
-}
-.preview-bubble-name {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 18px 10px 8px;
-  overflow: hidden;
-  color: #f4f4f8;
-  font-size: 11px;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
-}
-.strip-item img,
-.strip-item video {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: cover;
-  pointer-events: none;
-}
-/* 上游素材与自身素材之间的分隔线 */
-.strip-sep {
-  flex: 0 0 auto;
-  width: 1px;
-  align-self: stretch;
-  margin: 2px;
-  background: var(--c-line);
-}
-/* 上游素材标记 */
-.strip-flag {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--c-accent);
-  opacity: 0.8;
-  pointer-events: none;
-}
-.strip-badge {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  padding: 0 2px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  font-size: 8px;
-  line-height: 12px;
-  pointer-events: none;
-}
-/* 缩略图右上角的素材删除按钮 */
-.strip-delete {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  z-index: 3;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(15, 15, 20, 0.78);
-  color: var(--c-text);
-  cursor: pointer;
-  opacity: 0.85;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
-}
-.strip-item:hover .strip-delete {
-  opacity: 1;
-}
-.strip-delete:hover {
-  background: rgba(255, 107, 107, 0.85);
-  color: #fff;
-}
 /* 面板左侧悬浮的工作流列表：位移 + 淡出；淡出比位移更快，收起时不会在面板上留下残影 */
 .panel-workflows {
   position: absolute;
@@ -1352,129 +1104,6 @@ const targetConnected = computed(() => !!graph?.connectedTargets?.value?.has(pro
   border-color: var(--c-accent);
   background: color-mix(in srgb, var(--c-text) 10%, transparent);
 }
-/* 上游文本节点的展示块，排在自身提示词框上方；和提示词框同底色，但不可编辑 */
-.panel-upstream {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.panel-text-empty {
-  color: var(--c-muted);
-}
-/* 多 LoRA 加载器：整块占满面板宽度，一行一个 LoRA */
-.panel-lora {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--c-line);
-  border-radius: 10px;
-  background: var(--c-input-bg);
-}
-.panel-bbox {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--c-line);
-  border-radius: 10px;
-  background: var(--c-input-bg);
-}
-.panel-lora-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.panel-lora-title {
-  min-width: 0;
-  font-size: 11px;
-  color: var(--c-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* 边界框：标题与尺寸 / 数量 / 操作提示排在同一行 */
-.panel-bbox-head {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
-.panel-bbox-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--c-muted);
-}
-.panel-bbox-size {
-  font-variant-numeric: tabular-nums;
-  color: var(--c-text);
-}
-.panel-lora-add {
-  flex: 0 0 auto;
-  height: 22px;
-  padding: 0 10px;
-  border: 1px solid var(--accent-yellow);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent-yellow) 16%, transparent);
-  color: var(--accent-yellow);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.panel-lora-add:hover {
-  background: var(--accent-yellow);
-  color: var(--c-on-accent);
-}
-.panel-lora-empty {
-  font-size: 11px;
-  color: var(--c-muted);
-}
-.panel-lora-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.panel-lora-row.is-off .panel-lora-pick,
-.panel-lora-row.is-off .panel-lora-num,
-.panel-lora-row.is-off .panel-lora-words {
-  opacity: 0.55;
-}
-.panel-lora-pick {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: none;
-}
-.panel-lora-num {
-  flex: 0 0 auto;
-  width: 58px;
-}
-.panel-lora-words {
-  flex: 1 1 120px;
-  min-width: 80px;
-  width: auto;
-}
-.panel-lora-clip {
-  flex: 0 0 auto;
-  height: 22px;
-  padding: 0 6px;
-  border: 1px solid var(--c-line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--c-muted);
-  font-family: inherit;
-  font-size: 10px;
-  cursor: pointer;
-}
-.panel-lora-clip.is-on {
-  color: var(--c-accent);
-  border-color: var(--c-accent);
-}
 .panel-lora-remove {
   flex: 0 0 auto;
   display: flex;
@@ -1496,24 +1125,5 @@ const targetConnected = computed(() => !!graph?.connectedTargets?.value?.has(pro
   padding: 6px 0;
   font-size: 11px;
   color: var(--c-muted);
-}
-.strip-audio {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  font-size: 10px;
-  color: var(--c-muted);
-  background: var(--c-surface-3);
-}
-/* 视频封面还没生成时的占位块 */
-.strip-thumb-placeholder {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  font-size: 14px;
-  color: var(--c-muted);
-  background: var(--c-surface-3);
 }
 </style>

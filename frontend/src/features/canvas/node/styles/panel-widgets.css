@@ -25,18 +25,6 @@
 .panel-text:focus {
   border-color: var(--c-accent);
 }
-/* LoRA 行里的启用开关做得更紧凑 */
-.panel-lora-row .panel-switch {
-  width: 34px;
-  height: 20px;
-}
-.panel-lora-row .switch-thumb {
-  width: 14px;
-  height: 14px;
-}
-.panel-lora-row .panel-switch.is-on .switch-thumb {
-  transform: translateX(14px);
-}
 .panel-input-wide {
   width: 180px;
 }
