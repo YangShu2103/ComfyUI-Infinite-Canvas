@@ -386,7 +386,7 @@ import {
   formatTimecode,
   newClipId,
   roundToFrame,
-} from "../../../../shared/utils/timeline.js";
+} from "../../utils/timeline.js";
 import { keyOf } from "../../../../shared/utils/keys.js";
 import { matchShortcut } from "../../../../shared/keyboard/keymap.js";
 

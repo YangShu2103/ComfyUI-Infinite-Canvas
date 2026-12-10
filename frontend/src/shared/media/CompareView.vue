@@ -157,7 +157,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { matchShortcut } from "../../../../shared/keyboard/keymap.js";
+import { matchShortcut } from "../keyboard/keymap.js";
 
 const props = defineProps({
   kind: { type: String, default: "image" },

@@ -124,7 +124,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { canvasToBlob, clamp, loadImage } from "../../../../shared/utils/image.js";
+import { canvasToBlob, clamp, loadImage } from "../utils/image.js";
 import CompareView from "./CompareView.vue";
 
 const props = defineProps({

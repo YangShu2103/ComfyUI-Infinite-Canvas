@@ -78,8 +78,8 @@ import { ref } from "vue";
 import FloatingWindow from "../../ui/FloatingWindow.vue";
 import { fetchSkillDetail, fetchSkillFile, saveSkill, removeSkill } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
-import { SKILL_MODES, modeLabel } from "../../shared/utils/skillModes.js";
-import { fmtBytes } from "../../shared/utils/bytes.js";
+import { SKILL_MODES, modeLabel } from "./utils/skillModes.js";
+import { fmtBytes } from "./utils/bytes.js";
 import "./styles/dialog.css";
 
 const visible = ref(false);

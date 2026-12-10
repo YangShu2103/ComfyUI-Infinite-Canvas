@@ -1,0 +1,569 @@
+<template>
+  <div class="library-tabs">
+    <!-- 常驻显存胶囊：菜单里打开开关才出现，排在所有胶囊左边 -->
+    <div v-if="memPill" class="mem-pill" :title="memTip">
+      <div class="mem-metric">
+        <div class="mem-line">
+          <span class="mem-label">显存</span>
+          <span class="mem-value">{{ memText(memStats && memStats.vram) }}</span>
+        </div>
+        <span class="mem-track">
+          <i :style="{ width: `${memPercent(memStats && memStats.vram)}%` }" />
+        </span>
+      </div>
+      <div class="mem-metric">
+        <div class="mem-line">
+          <span class="mem-label">内存</span>
+          <span class="mem-value">{{ memText(memStats && memStats.ram) }}</span>
+        </div>
+        <span class="mem-track">
+          <i :style="{ width: `${memPercent(memStats && memStats.ram)}%` }" />
+        </span>
+      </div>
+      <button
+        class="mem-clean"
+        type="button"
+        :title="freeLabel"
+        :disabled="freeState === 'busy'"
+        @click.stop="freeMemory"
+      >
+        <!-- 清理成功短暂换成对勾，跟菜单里那行文案同步 -->
+        <svg v-if="freeState === 'done'" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <!-- 扫帚：一眼能看出是「清理」，橡皮擦容易误读成删除 -->
+        <svg v-else viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M19.36 2.72L20.78 4.14L15.06 9.85C16.13 11.39 16.28 13.24 15.38 14.44L9.06 8.12C10.26 7.22 12.11 7.37 13.65 8.44L19.36 2.72M5.93 17.57C3.92 15.56 2.69 13.16 2.35 10.92L7.23 8.83L14.67 16.27L12.58 21.15C10.34 20.81 7.94 19.58 5.93 17.57Z"
+          />
+        </svg>
+      </button>
+    </div>
+    <button
+      class="lib-tab"
+      :class="{ 'is-active': panel === 'shortcut' }"
+      type="button"
+      title="快捷键说明"
+      @click="toggle('shortcut')"
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+        <rect x="2" y="6" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M6 10h1M10 10h1M14 10h1M18 10h.5M6 14h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </svg>
+      快捷键
+    </button>
+    <button
+      class="lib-tab"
+      :class="{ 'is-active': panel === 'prompt' }"
+      type="button"
+      @click="toggle('prompt')"
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+        <path
+          d="M4 6h16M4 12h10M4 18h13"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+      </svg>
+      提示词
+    </button>
+    <button
+      class="lib-tab"
+      :class="{ 'is-active': panel === 'asset' }"
+      type="button"
+      @click="toggle('asset')"
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+        <circle cx="9" cy="10" r="1.6" fill="currentColor" />
+        <path d="M4.5 18l5-5 4 4 2.5-2.5 3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+      </svg>
+      资产库
+    </button>
+    <button
+      class="lib-tab"
+      :class="{ 'is-active': panel === 'log' }"
+      type="button"
+      @click="toggle('log')"
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+        <path
+          d="M4 7h3M4 12h3M4 17h3"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+        <path
+          d="M11 7h9M11 12h9M11 17h6"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+      </svg>
+      日志
+    </button>
+
+    <!-- 菜单胶囊：排在日志右边，弹层向下展开，复用原右下角菜单的内容 -->
+    <div class="canvas-menu" @click.stop>
+      <Transition name="cm-fade">
+        <div v-if="menuOpen" class="cm-pop">
+          <button class="cm-item" type="button" @click="switchTheme">
+            <svg v-if="isLight" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                d="M20.5 15.2A8.5 8.5 0 0 1 8.8 3.5a8.5 8.5 0 1 0 11.7 11.7z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+              <path
+                d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span>{{ isLight ? "暗色模式" : "亮色模式" }}</span>
+          </button>
+          <!-- 释放显存 + 右侧常驻胶囊开关：整行要放两个可点区域，所以外面用 div，不再是一个 button -->
+          <div class="cm-item cm-row">
+            <button
+              class="cm-row-main"
+              type="button"
+              title="卸载已加载的模型并清空显存 / 内存缓存"
+              :disabled="freeState === 'busy'"
+              @click="freeMemory"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path
+                  d="M4 10h3M4 14h3M17 10h3M17 14h3M10 4v3M14 4v3M10 17v3M14 17v3"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>{{ freeLabel }}</span>
+            </button>
+            <button
+              class="cm-switch"
+              :class="{ 'is-on': memPill }"
+              type="button"
+              role="switch"
+              :aria-checked="memPill"
+              :title="memPill ? '收起右上角的显存胶囊' : '在右上角常驻显存 / 内存胶囊'"
+              @click.stop="memPill = !memPill"
+            >
+              <span class="cm-switch-dot" />
+            </button>
+          </div>
+          <button class="cm-item" type="button" @click.stop="toggleFlow">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                d="M3 14c2.5 0 2.5-4 5-4s2.5 4 5 4 2.5-4 5-4 2.5 4 3 4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>连线流光</span>
+            <span class="cm-state">{{ flowOn ? "开" : "关" }}</span>
+          </button>
+          <button class="cm-item is-danger" type="button" @click="exitCanvas">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 12H3M6.5 8.5L3 12l3.5 3.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>退出画布</span>
+          </button>
+        </div>
+      </Transition>
+      <button
+        class="cm-fab"
+        :class="{ 'is-open': menuOpen }"
+        type="button"
+        title="菜单"
+        aria-label="菜单"
+        @click.stop="toggleMenu"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path
+            d="M4 7h16M4 12h16M4 17h16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        </svg>
+        菜单
+      </button>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, inject, onBeforeUnmount, onMounted, ref } from "vue";
+import { useTheme } from "../../shared/useTheme.js";
+import { useLibrary } from "./useLibrary.js";
+import {
+  freeLabel,
+  freeMemory,
+  freeState,
+  memError,
+  memPercent,
+  memPill,
+  memStats,
+  memText,
+  memTip,
+  onVisibilityChange,
+  startMemStats,
+  stopMemStats,
+} from "./useMemStats.js";
+
+const { isLight, toggleTheme } = useTheme();
+const graph = inject("canvasGraph");
+const { panel, menuOpen, toggle, toggleMenu, closeMenu } = useLibrary();
+
+// 菜单胶囊里的开关与动作：和原 CanvasMenu 保持一致
+const flowOn = computed(() => graph?.edgeFlow?.value !== false);
+function toggleFlow() {
+  graph?.toggleEdgeFlow?.();
+}
+
+// 被嵌进 ComfyUI 弹窗时通知外层关闭；直接打开页面（本地调试）时退回上一页或 ComfyUI 首页
+const embedded = ref(false);
+
+function switchTheme() {
+  toggleTheme();
+}
+
+function exitCanvas() {
+  closeMenu();
+  if (embedded.value) {
+    window.parent.postMessage({ type: "infinite-canvas:close" }, window.location.origin);
+    return;
+  }
+  if (document.referrer) {
+    window.history.back();
+    return;
+  }
+  // 没有来源页（比如直接输入地址打开）就回 ComfyUI 首页
+  window.location.href = "/";
+}
+
+onMounted(() => {
+  embedded.value = window.self !== window.top;
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  startMemStats();
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  stopMemStats();
+});
+</script>
+
+<style scoped>
+.library-tabs {
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.lib-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.lib-tab:hover {
+  color: var(--c-text);
+  border-color: var(--c-border-strong);
+}
+
+.lib-tab.is-active {
+  border-color: var(--c-accent);
+  background: var(--c-accent-weak);
+  color: var(--c-accent-ink);
+}
+
+/* 常驻显存胶囊：与右侧胶囊同高同款描边，内容分成显存 / 内存两格 + 清理按钮 */
+.mem-pill {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 11px;
+}
+
+.mem-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 72px;
+}
+
+.mem-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mem-label {
+  color: var(--c-muted);
+  font-size: 10px;
+}
+
+.mem-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-track {
+  display: block;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-text) 14%, transparent);
+  overflow: hidden;
+}
+
+.mem-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--c-accent);
+  transition: width 0.3s ease;
+}
+
+.mem-clean {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.mem-clean:hover {
+  background: var(--c-hover);
+  color: var(--c-strong-text);
+}
+
+.mem-clean:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 菜单胶囊：排在日志右边，弹层向下展开 */
+.canvas-menu {
+  position: relative;
+  pointer-events: auto;
+}
+
+.cm-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.cm-fab:hover {
+  color: var(--c-text);
+  border-color: var(--c-border-strong);
+}
+
+.cm-fab.is-open {
+  border-color: var(--c-accent);
+  background: var(--c-accent-weak);
+  color: var(--c-accent-ink);
+}
+
+.cm-fab svg,
+
+.cm-item svg {
+  pointer-events: none;
+}
+
+.cm-pop {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+  padding: 5px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 10px;
+  background: var(--c-surface);
+  box-shadow: 0 20px 48px var(--c-shadow);
+}
+
+.cm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--c-text);
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.cm-item:hover {
+  background: var(--c-hover);
+  color: var(--c-strong-text);
+}
+
+.cm-item:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.cm-item:disabled:hover {
+  background: transparent;
+  color: var(--c-text);
+}
+
+.cm-item.is-danger {
+  color: var(--c-danger);
+}
+
+.cm-item.is-danger:hover {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+}
+
+/* 开关状态文字靠右 */
+.cm-state {
+  margin-left: auto;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+/* 「释放显存」这一行拆成两个可点区域：左边清理，右边常驻胶囊开关 */
+.cm-row {
+  padding: 0 10px 0 0;
+  cursor: default;
+}
+
+.cm-row-main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cm-row-main:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.cm-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-text) 12%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cm-switch-dot {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--c-surface);
+  box-shadow: 0 1px 2px var(--c-shadow);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.cm-switch.is-on {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+}
+
+.cm-switch.is-on .cm-switch-dot {
+  transform: translateX(13px);
+  background: var(--c-on-accent);
+}
+
+.cm-fade-enter-active,
+
+.cm-fade-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.cm-fade-enter-from,
+
+.cm-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+</style>

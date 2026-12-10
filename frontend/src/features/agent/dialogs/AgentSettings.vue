@@ -364,7 +364,7 @@ export const meta = { key: "agent-settings", title: "模型配置", order: 4 };
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
-import { closeDialog, isDialogOpen } from "../../../app/dialogs.js";
+import { closeDialog, isDialogOpen } from "../../../dialogs.js";
 import { loadAgentConfig } from "../useAgent.js";
 import { toast } from "../../../shared/useToast.js";
 

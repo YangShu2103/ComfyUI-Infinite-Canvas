@@ -153,7 +153,7 @@ import {
   renameSession,
   createSession,
 } from "./useAgent.js";
-import { useOutsideClose } from "../../shared/useFloating.js";
+import { useOutsideClose } from "./useFloating.js";
 import "./styles/dialog.css";
 
 const rootEl = ref(null);

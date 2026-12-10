@@ -430,12 +430,12 @@ import {
   viewUrlOf,
 } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
-import { openDialog } from "../../app/dialogs.js";
-import { modeLabel } from "../../shared/utils/skillModes.js";
-import { textMeta } from "../../shared/utils/agentText.js";
+import { openDialog } from "../../dialogs.js";
+import { modeLabel } from "./utils/skillModes.js";
+import { textMeta } from "./utils/agentText.js";
 // 拖资产库 / 画布节点素材进输入区：载荷和画布那边是同一套私有类型
-import { FILE_ASSET_DRAG_TYPE, propertyToInput } from "../library/useLibrary.js";
-import { useOutsideClose } from "../../shared/useFloating.js";
+import { FILE_ASSET_DRAG_TYPE, propertyToInput } from "../../shared/assetDrag.js";
+import { useOutsideClose } from "./useFloating.js";
 // 安装技能 / 技能详情：入口都在输入区（「+」菜单、技能列表的铅笔）
 import SkillInstallDialog from "./SkillInstallDialog.vue";
 import SkillDetailDialog from "./SkillDetailDialog.vue";

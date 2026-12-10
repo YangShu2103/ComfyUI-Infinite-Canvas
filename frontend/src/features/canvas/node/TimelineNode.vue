@@ -81,7 +81,7 @@ import { computed, inject, onBeforeUnmount, ref } from "vue";
 import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import NodeTitle from "./NodeTitle.vue";
 import TimelineEditor from "./editors/TimelineEditor.vue";
-import { createTimeline } from "../../../shared/utils/timeline.js";
+import { createTimeline } from "../utils/timeline.js";
 
 const props = defineProps({
   id: { type: String, required: true },

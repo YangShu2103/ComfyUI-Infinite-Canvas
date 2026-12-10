@@ -83,7 +83,7 @@ import { ref } from "vue";
 import FloatingWindow from "../../ui/FloatingWindow.vue";
 import { loadSkills } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
-import { SKILL_MODES } from "../../shared/utils/skillModes.js";
+import { SKILL_MODES } from "./utils/skillModes.js";
 import "./styles/dialog.css";
 
 // 装完之后「立即切换」交给父级：切技能要顺手关掉输入区的菜单、插一条分隔线

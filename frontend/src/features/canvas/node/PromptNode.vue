@@ -107,7 +107,8 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import NodeTitle from "./NodeTitle.vue";
-import { useLibrary, PROMPT_DRAG_TYPE } from "../../library/useLibrary.js";
+import { useLibrary } from "../../library/useLibrary.js";
+import { PROMPT_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { matchShortcut } from "../../../shared/keyboard/keymap.js";
 import { toast } from "../../../shared/useToast.js";
 

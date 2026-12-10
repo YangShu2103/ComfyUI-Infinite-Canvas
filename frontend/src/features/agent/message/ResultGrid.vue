@@ -80,7 +80,7 @@
 </template>
 
 <script setup>
-import { FILE_ASSET_DRAG_TYPE } from "../../library/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { useAgentTools } from "../useAgentTools.js";
 import { openPreview } from "../useAgentPreview.js";
 

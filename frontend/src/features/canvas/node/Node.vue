@@ -788,11 +788,12 @@ import NodeTitle from "./NodeTitle.vue";
 import VideoPlayer from "./VideoPlayer.vue";
 import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
-import { resolutionSize } from "../../../shared/utils/bbox.js";
+import { resolutionSize } from "../utils/bbox.js";
 import { gestureHeld, matchShortcut } from "../../../shared/keyboard/keymap.js";
-import { FILE_ASSET_DRAG_TYPE, useLibrary } from "../../library/useLibrary.js";
+import { useLibrary } from "../../library/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { toast } from "../../../shared/useToast.js";
-import { loadWorkflowFields } from "../../workflow/useWorkflowFields.js";
+import { loadWorkflowFields } from "../../../shared/useWorkflowFields.js";
 
 const props = defineProps({
   id: { type: String, required: true },

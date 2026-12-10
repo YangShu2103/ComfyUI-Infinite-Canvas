@@ -2,7 +2,7 @@ import { reactive } from "vue";
 
 // 自动收集各 feature 下的弹窗组件，新增文件即可出现在菜单里。
 // 弹窗跟着它服务的功能走（features/x/dialogs/），这里一条 glob 全收
-const modules = import.meta.glob("../features/*/dialogs/*.vue", { eager: true });
+const modules = import.meta.glob("./features/*/dialogs/*.vue", { eager: true });
 
 const state = reactive({});
 

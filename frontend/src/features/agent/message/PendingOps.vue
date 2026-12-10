@@ -32,7 +32,7 @@
 </template>
 
 <script setup>
-import { toolArgsDesc, toolLabel } from "../../../shared/utils/agentTools.js";
+import { toolArgsDesc, toolLabel } from "../utils/agentTools.js";
 import { useAgentTools } from "../useAgentTools.js";
 
 const props = defineProps({

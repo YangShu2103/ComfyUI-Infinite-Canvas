@@ -464,7 +464,7 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { baseName } from "../../../shared/utils/image.js";
-import PreviewPane from "./editors/PreviewPane.vue";
+import PreviewPane from "../../../shared/media/PreviewPane.vue";
 import CropEditor from "./editors/CropEditor.vue";
 import ExpandEditor from "./editors/ExpandEditor.vue";
 import SplitEditor from "./editors/SplitEditor.vue";

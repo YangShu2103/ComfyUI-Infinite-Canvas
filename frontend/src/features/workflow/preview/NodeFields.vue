@@ -152,7 +152,7 @@ import {
   isSingleMedia,
   isTextType,
   toNumber as toNum,
-} from "../../../shared/utils/fieldType.js";
+} from "../utils/fieldType.js";
 
 const props = defineProps({
   visible: { type: Boolean, default: false },

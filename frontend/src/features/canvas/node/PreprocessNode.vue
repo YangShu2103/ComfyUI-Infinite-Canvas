@@ -552,9 +552,10 @@ import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import NodeTitle from "./NodeTitle.vue";
 import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
-import { FILE_ASSET_DRAG_TYPE, useLibrary } from "../../library/useLibrary.js";
+import { useLibrary } from "../../library/useLibrary.js";
+import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { toast } from "../../../shared/useToast.js";
-import { resolutionSize } from "../../../shared/utils/bbox.js";
+import { resolutionSize } from "../utils/bbox.js";
 import { matchShortcut } from "../../../shared/keyboard/keymap.js";
 
 const props = defineProps({

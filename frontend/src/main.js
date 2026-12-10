@@ -3,7 +3,7 @@ import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "./shared/styles/tokens.css";
 import "./shared/styles/base.css";
-import App from "./app/App.vue";
+import App from "./App.vue";
 import { useTheme } from "./shared/useTheme.js";
 import { hydrateKeymap } from "./shared/keyboard/keymap.js";
 import { installAutofillGuard } from "./shared/utils/autofill.js";

@@ -167,8 +167,8 @@ import {
   setSkill,
 } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
-import { openDialog } from "../../app/dialogs.js";
-import { parseOps } from "../../shared/utils/legacyOps.js";
+import { openDialog } from "../../dialogs.js";
+import { parseOps } from "./utils/legacyOps.js";
 // 工具执行（改画布 + 回传结果）和产物预览：子组件和这里共用同一套
 import { useAgentTools } from "./useAgentTools.js";
 import { preview, closePreview } from "./useAgentPreview.js";

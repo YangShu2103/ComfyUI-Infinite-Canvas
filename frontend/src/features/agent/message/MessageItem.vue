@@ -182,8 +182,8 @@ import {
   hasBubble,
   msgParts,
   textMeta,
-} from "../../../shared/utils/agentText.js";
-import { traceError } from "../../../shared/utils/agentTools.js";
+} from "../utils/agentText.js";
+import { traceError } from "../utils/agentTools.js";
 // 文本卡片的图标 / 名字 / 行数体积和输入区共用，放全局
 import "../styles/files.css";
 // 工具轨迹 / 写操作确认卡 / 生成产物各自独立，消息卡片只负责按顺序摆好

@@ -164,11 +164,11 @@ import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import WorkflowPreview from "../preview/index.vue";
 import NodeFields from "../preview/NodeFields.vue";
 import Node from "../../canvas/node/Node.vue";
-import { closeDialog, isDialogOpen } from "../../../app/dialogs.js";
-import { withFieldIds } from "../useWorkflowFields.js";
-import { isTextType } from "../../../shared/utils/fieldType.js";
+import { closeDialog, isDialogOpen } from "../../../dialogs.js";
+import { withFieldIds } from "../../../shared/useWorkflowFields.js";
+import { isTextType } from "../utils/fieldType.js";
 import { toast } from "../../../shared/useToast.js";
-import { autoFieldsOf } from "../../../shared/utils/autoFields.js";
+import { autoFieldsOf } from "../utils/autoFields.js";
 
 const key = "workflow";
 const title = "工作流配置";

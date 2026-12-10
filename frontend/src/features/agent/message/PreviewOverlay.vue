@@ -30,7 +30,7 @@ import { watch } from "vue";
 import { currentId } from "../useAgent.js";
 import { preview, closePreview } from "../useAgentPreview.js";
 // 点开产物用节点上的预览面板，缩放、拖动、素材条都是用户已经熟悉的那套
-import PreviewPane from "../../canvas/node/editors/PreviewPane.vue";
+import PreviewPane from "../../../shared/media/PreviewPane.vue";
 
 // 换会话时把预览关掉：留着看的是上一个对话的图，容易误会
 watch(currentId, () => closePreview());

@@ -42,7 +42,7 @@
 </template>
 
 <script setup>
-import { toolLabel } from "../../../shared/utils/agentTools.js";
+import { toolLabel } from "../utils/agentTools.js";
 
 defineProps({
   // 这条回复里每一次读类工具调用：{name, ok, error, text, open}

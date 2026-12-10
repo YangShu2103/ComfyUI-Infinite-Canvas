@@ -1,8 +1,8 @@
 import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { matchShortcut, gestureHeld, gestureKeyCode, flowKeyCodes } from "../../shared/keyboard/keymap.js";
-import { createTimeline } from "../../shared/utils/timeline.js";
-import { cachedWorkflowFields, loadWorkflowFields } from "../workflow/useWorkflowFields.js";
+import { createTimeline } from "./utils/timeline.js";
+import { cachedWorkflowFields, loadWorkflowFields } from "../../shared/useWorkflowFields.js";
 
 // 默认节点按 16:9 出图：宽度 454、高度 226，使素材卡片区域（内容区 × 84%）正好 16:9，
 // 这样跑出 16:9 的图时节点尺寸不会再跳动
