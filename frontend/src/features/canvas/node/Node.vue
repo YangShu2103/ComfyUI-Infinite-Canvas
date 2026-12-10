@@ -1,6 +1,6 @@
 <template>
   <div
-    class="workflow-node"
+    class="workflow-node ic-node"
     :class="{
       'is-connect-hot': connectHot,
       'is-connecting': connecting,
@@ -20,15 +20,12 @@
       @rename="renameNode"
     />
 
-    <Handle
+    <NodePorts
       v-if="!preview"
-      type="target"
-      :position="Position.Left"
-      class="node-port"
-      :class="{ 'is-on': showInputPort, 'is-connected': targetConnected }"
-    >
-      <div class="port-hit" />
-    </Handle>
+      :output="false"
+      :show-input="showInputPort"
+      :input-connected="targetConnected"
+    />
 
     <!-- 节点上方扇形操作：悬停 / 选中时出现 -->
     <NodeActions
@@ -112,46 +109,13 @@
       :ring-style="ringStyle"
     />
 
-    <button
-      v-if="actionsVisible"
-      class="node-delete"
-      type="button"
-      title="删除节点"
-      :style="deleteStyle"
-      @pointerdown.stop
-      @click.stop="removeNode"
-    >
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-        <path
-          d="M4 7h16M9 7V5h6v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M10 11v6M14 11v6"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-    </button>
-
-    <!-- 右下角拖拽缩放：只改节点自身尺寸，面板/工具栏尺寸不变 -->
-    <div
-      v-if="actionsVisible"
-      class="node-resize"
-      title="拖动调整节点大小"
-      @pointerdown.stop.prevent="startResize"
-      @mousedown.stop
-      @click.stop
-    >
-      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-        <path
-          d="M13 3L3 13M13 8l-5 5M13 12l-1 1"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-        />
-      </svg>
-    </div>
+    <!-- 删除 / 缩放：和其余节点共用同一套外壳 -->
+    <NodeControls
+      :delete-visible="actionsVisible"
+      :resize-visible="actionsVisible"
+      @delete="removeNode"
+      @resize-start="startResize"
+    />
 
     <Transition name="panel-fade">
       <div
@@ -285,15 +249,12 @@
         </div>
       </div>
     </Transition>
-    <Handle
+    <NodePorts
       v-if="!preview"
-      type="source"
-      :position="Position.Right"
-      class="node-port"
-      :class="{ 'is-on': showOutputPort, 'is-connected': sourceConnected }"
-    >
-      <div class="port-hit" />
-    </Handle>
+      :input="false"
+      :show-output="showOutputPort"
+      :output-connected="sourceConnected"
+    />
 
     <!-- Alt/Option 拖动时跟随光标的虚拟副本，松手后才落成真实节点 -->
     <Teleport to="body">
@@ -315,7 +276,7 @@
 
 <script setup>
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
-import { Handle, Position, useVueFlow } from "@vue-flow/core";
+import { useVueFlow } from "@vue-flow/core";
 import NodeActions from "./NodeActions.vue";
 import NodeTitle from "./NodeTitle.vue";
 import NodeMediaStack from "./NodeMediaStack.vue";
@@ -324,8 +285,11 @@ import NodePromptBox from "./NodePromptBox.vue";
 import NodeFieldsGrid from "./NodeFieldsGrid.vue";
 import NodePanelMedia from "./NodePanelMedia.vue";
 import NodePanelExtras from "./NodePanelExtras.vue";
+import NodePorts from "./NodePorts.vue";
+import NodeControls from "./NodeControls.vue";
 import "./styles/panel-widgets.css";
 import { gestureHeld } from "../../../shared/keyboard/keymap.js";
+import { useNodeShell } from "./composables/useNodeShell.js";
 import { useNodeMedia } from "./composables/useNodeMedia.js";
 import { useNodeFields } from "./composables/useNodeFields.js";
 import { useNodePanel } from "./composables/useNodePanel.js";
@@ -374,64 +338,11 @@ function leaveActions() {
   }, 260);
 }
 
-// 删除按钮反向缩放：补偿画布缩放，保持视觉大小稳定；
-// 但缩放系数要夹住范围，缩得很小时不能让它相对节点膨胀成巨无霸
-const deleteScale = computed(() =>
-  Math.min(1.4, Math.max(0.5, 1 / (flow.viewport.value.zoom || 1)))
-);
-const deleteStyle = computed(() => ({
-  transform: `scale(${deleteScale.value})`,
-  top: `${-17 * deleteScale.value}px`,
-  right: `${-17 * deleteScale.value}px`,
-}));
-
-// 节点尺寸：每个节点单独记忆（存进画布 JSON 的 data.w / data.h）；
-// 默认 454×226，素材卡片区域正好是 16:9；最小宽度 400、最小高度 225
-const MIN_NODE_W = 400;
-const MIN_NODE_H = 225;
-const DEFAULT_NODE_W = 454;
-const DEFAULT_NODE_H = 226;
-const nodeW = computed(() => Math.max(MIN_NODE_W, Number(props.data.w) || DEFAULT_NODE_W));
-const nodeH = computed(() => Math.max(MIN_NODE_H, Number(props.data.h) || DEFAULT_NODE_H));
-
 // 节点名称：优先手动/自动生成的名字，老数据退回 label
 const displayTitle = computed(() => props.data.title || props.data.label || "节点");
 
 function renameNode(name) {
   graph?.renameNode?.(props.id, name);
-}
-
-let resizeSession = null;
-
-function startResize(event) {
-  if (event.button !== 0) return;
-  graph?.captureUndo?.(true);
-  resizeSession = {
-    x: event.clientX,
-    y: event.clientY,
-    w: nodeW.value,
-    h: nodeH.value,
-    zoom: flow.viewport.value.zoom || 1,
-  };
-  window.addEventListener("pointermove", onResizeMove);
-  window.addEventListener("pointerup", stopResize);
-  window.addEventListener("blur", stopResize);
-}
-
-function onResizeMove(event) {
-  if (!resizeSession) return;
-  const zoom = resizeSession.zoom || 1;
-  const nextW = (resizeSession.w + (event.clientX - resizeSession.x) / zoom);
-  const nextH = (resizeSession.h + (event.clientY - resizeSession.y) / zoom);
-  props.data.w = Math.round(Math.max(MIN_NODE_W, nextW));
-  props.data.h = Math.round(Math.max(MIN_NODE_H, nextH));
-}
-
-function stopResize() {
-  resizeSession = null;
-  window.removeEventListener("pointermove", onResizeMove);
-  window.removeEventListener("pointerup", stopResize);
-  window.removeEventListener("blur", stopResize);
 }
 
 // Alt / Option 拖动节点 = 复制：拖动期间只跟一个虚拟副本，松手才落成真实节点
@@ -689,48 +600,33 @@ watch(
   }
 );
 
-// 删除节点（相连的连线会一起删掉）；素材由每张卡片/缩略图右上角的按钮单独删除
-function removeNode() {
-  graph?.captureUndo?.(true);
+// 外壳公共逻辑：尺寸 / 端口 / 删除 / 缩放，和文本、预处理、时间线节点共用
+const {
+  nodeW,
+  nodeH,
+  startResize,
+  connecting,
+  sourceConnected,
+  targetConnected,
+  showInputPort,
+  showOutputPort,
+  removeNode,
+} = useNodeShell(props, graph, {
+  minW: 400,
+  minH: 225,
+  defaultW: 454,
+  defaultH: 226,
   // 运行中/排队中删除节点，同时中断任务或把它从队列里撤掉
-  if (isBusy.value) graph.abortPrompt(props.id);
-  flow.removeNodes([props.id]);
-}
-
-// 正在拉线时（connectionStartHandle 非空），另一侧可落线的端口会亮起
-const connecting = computed(() => !!flow.connectionStartHandle.value);
-
-// 拉线方向：从输出口拉线只能落在别人的入口，从输入口拉线只能落在别人的出口，
-// 所以拉线时只亮对向的端口——直观，也不会让用户以为落点在被拉起的同一侧
-const connectDirection = computed(() => flow.connectionStartHandle.value?.type || null);
-// 正在被拉起来的那个端口属于自己时，即使它是"同向"的也要保留，不然一拉线端口就消失了
-const isConnectStart = computed(
-  () => !!connectDirection.value && flow.connectionStartHandle.value?.nodeId === props.id
-);
-
-// 不拉线时选中节点两侧端口都显示；拉线时只显示能落线的一侧（起点保留自己那一侧）
-const showInputPort = computed(() =>
-  connectDirection.value
-    ? connectDirection.value === "source" || isConnectStart.value
-    : props.selected
-);
-const showOutputPort = computed(() =>
-  connectDirection.value
-    ? connectDirection.value === "target" || isConnectStart.value
-    : props.selected
-);
+  beforeRemove: () => {
+    if (isBusy.value) graph.abortPrompt(props.id);
+  },
+});
 
 // 拉线时整块节点都是连接热区，其它节点悬停时给个提示；起点节点本身不提示
 const connectHot = computed(() => {
   const startNode = flow.connectionStartHandle.value?.nodeId;
   return connecting.value && startNode != null && startNode !== props.id;
 });
-
-// 已经连出 / 连入的端口常驻显示
-// 是否已连线：读取 useGraph 汇总好的 Set，
-// 不要每个节点都 some() 扫一遍全部连线（N 个节点 × E 条连线）
-const sourceConnected = computed(() => !!graph?.connectedSources?.value?.has(props.id));
-const targetConnected = computed(() => !!graph?.connectedTargets?.value?.has(props.id));
 </script>
 
 <style scoped>
@@ -892,141 +788,7 @@ const targetConnected = computed(() => !!graph?.connectedTargets?.value?.has(pro
 .node-input:focus {
   border-color: var(--c-accent);
 }
-/* 端口几何盒：20px，位置由 Vue Flow 负责（中心压在节点边框上） */
-.vue-flow__handle.node-port {
-  width: 20px;
-  height: 20px;
-  border: 0;
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-/* 选中 / 拉线中 / 已连接 / 鼠标悬停节点时显示 */
-.vue-flow__handle.node-port.is-on,
-.vue-flow__handle.node-port.is-connected,
-.workflow-node:hover .vue-flow__handle.node-port {
-  opacity: 1;
-}
-/* 可见的半圆画在 ::before 上，尺寸与几何盒一致 */
-.node-port::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 20px;
-  height: 20px;
-  transform: translate(-50%, -50%);
-  box-sizing: border-box;
-  /* border: 2px solid var(--c-panel-2); */
-  border-radius: 50%;
-  background: var(--c-accent);
-}
-/* 只留内侧半边，直径贴在节点边框上 */
-.vue-flow__handle-left.node-port::before {
-  clip-path: inset(0 50% 0 0);
-}
-.vue-flow__handle-right.node-port::before {
-  clip-path: inset(0 0 0 50%);
-}
-/* 拉线热区：72×72，比半圆大，隐藏态不响应 */
-.port-hit {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 72px;
-  height: 72px;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-/* 左右两侧热区整体向外偏移 20px，把遮挡节点内容的面积压到最小 */
-.vue-flow__handle-left.node-port .port-hit {
-  transform: translate(-50%, -50%) translateX(-20px);
-}
-.vue-flow__handle-right.node-port .port-hit {
-  transform: translate(-50%, -50%) translateX(20px);
-}
-.vue-flow__handle.node-port.is-on .port-hit,
-.vue-flow__handle.node-port.is-connected .port-hit,
-.workflow-node:hover .vue-flow__handle.node-port .port-hit {
-  pointer-events: all;
-}
-/* 拉线时只显示能落线的一侧（is-on 由拉线方向决定）：另一侧连"已连接"和悬停都不再亮，
-   右侧出口在拉线过程中等于不存在，也就不会让人以为可以落在同一侧 */
-.workflow-node.is-connecting .vue-flow__handle.node-port {
-  opacity: 0;
-  pointer-events: none;
-}
-.workflow-node.is-connecting .vue-flow__handle.node-port.is-on {
-  opacity: 1;
-}
-.workflow-node.is-connecting .vue-flow__handle.node-port .port-hit {
-  pointer-events: none;
-}
-.workflow-node.is-connecting .vue-flow__handle.node-port.is-on .port-hit {
-  pointer-events: all;
-}
-/* 删除节点按钮：鼠标移入节点时出现在节点外围右上角，尺寸不随缩放变化 */
-.node-delete {
-  position: absolute;
-  top: -17px;
-  right: -17px;
-  z-index: 20;
-  width: 38px;
-  height: 38px;
-  padding: 0;
-  transform-origin: top right;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 50%;
-  background: var(--c-surface-3);
-  box-shadow: 0 4px 12px var(--c-shadow);
-  color: var(--c-text);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-.workflow-node:hover .node-delete {
-  opacity: 1;
-  pointer-events: all;
-}
-.node-delete:hover {
-  color: var(--c-danger);
-  border-color: var(--c-danger);
-}
-/* 右下角缩放把手：随节点缩放显示，抓住后拖动改变节点尺寸 */
-.node-resize {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
-  z-index: 21;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 8px;
-  color: color-mix(in srgb, var(--c-text) 50%, transparent);
-  cursor: nwse-resize;
-  opacity: 0;
-  pointer-events: none;
-  touch-action: none;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
-}
-.workflow-node:hover .node-resize {
-  opacity: 1;
-  pointer-events: all;
-}
-.node-resize:hover {
-  background: var(--c-accent-weak);
-  color: var(--c-accent);
-}
-.node-resize:active {
-  color: var(--c-accent);
-}
+/* 端口 / 删除 / 缩放由 NodePorts、NodeControls 统一渲染 */
 /* 节点下方的操作面板：尺寸固定，始终与节点水平居中 */
 .node-panel {
   position: absolute;
