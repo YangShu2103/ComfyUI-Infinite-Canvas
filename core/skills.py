@@ -13,8 +13,8 @@
     data/skills/<id>/SKILL.md      frontmatter: name / description / mode / tools
     data/skills/<id>/references/*  按需读取的参考资料
 
-正文不进 system：H3 这类技能的 SKILL.md 正文就有约 10k token，塞进 system 等于
-每轮都付一遍。system 里只放一句话描述，模型用 load_skill 工具按需读。
+技能正文只在选中时进 system：当前技能的 SKILL.md 正文拼在 system 尾段，切技能即换掉；
+references/ 这类按需材料不进 system，模型用 load_skill 工具读。
 """
 
 import contextvars
@@ -322,9 +322,30 @@ def tools_for_skill(skill):
     if mode == "replace":
         wanted = skill.get("tools") or []
         if wanted:
-            return agent_tools.tool_specs(wanted)
+            # load_skill 不跟着白名单走：它负责读 references / 其它技能，
+            # 被白名单挡掉的话「按需翻参考资料」的技能在 replace 模式下会静默失灵
+            specs = agent_tools.tool_specs(set(wanted) | {"load_skill"})
+            # 白名单里拼错或已改名的工具会被静默过滤：只在日志里留一次，别每轮刷屏
+            known = {spec["function"]["name"] for spec in specs}
+            _warn_unknown_tools(skill, sorted(set(wanted) - known))
+            return specs
     # addon / replace 没写白名单：工具全量
     return agent_tools.tool_specs()
+
+
+# 已经提示过的「白名单里有未知工具」，避免每次请求都刷一遍控制台
+_warned_tools = set()
+
+
+def _warn_unknown_tools(skill, unknown):
+    if not unknown:
+        return
+    key = (skill.get("id"), tuple(unknown))
+    if key in _warned_tools:
+        return
+    _warned_tools.add(key)
+    name = skill.get("name") or skill.get("id")
+    print(f"[Infinite-Canvas] 技能「{name}」的 tools 白名单里有未知工具：{', '.join(unknown)}")
 
 
 def _file_in_dir(directory, target):
