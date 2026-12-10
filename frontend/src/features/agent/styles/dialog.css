@@ -1,0 +1,139 @@
+/* 对话窗里的表单弹窗通用样式：新建对话 / 安装技能 / 技能详情三处共用。
+   放在全局（而不是各组件 scoped）是因为三个弹窗分属不同 SFC，
+   scoped 样式穿不过去，复制三份又会各改各的。类名都带 an- 前缀，不会撞车。 */
+
+.an {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--c-text);
+}
+
+.an-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.an-label {
+  color: var(--c-muted);
+  font-size: 11.5px;
+}
+
+.an-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 10px;
+  background: var(--c-surface-3);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.an-input:focus {
+  border-color: var(--c-accent);
+}
+
+.an-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.an-btn {
+  padding: 7px 14px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.an-btn:hover {
+  background: var(--c-hover);
+}
+
+.an-btn.is-primary {
+  border-color: transparent;
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+  font-weight: 600;
+}
+
+.an-btn.is-primary:hover {
+  filter: brightness(1.08);
+}
+
+.an-desc {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.an-error {
+  color: var(--c-danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.an-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.an-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--c-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.an-mode b {
+  font-size: 12px;
+}
+
+.an-mode span {
+  color: var(--c-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.an-mode.is-on {
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 10%, transparent);
+}
+
+/* 危险操作：跟对话窗一样只靠红字和描边，不铺一块实心红 */
+.an-btn.is-danger {
+  border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+  background: transparent;
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
+.an-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  border-color: var(--c-danger);
+}
+
+.an-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

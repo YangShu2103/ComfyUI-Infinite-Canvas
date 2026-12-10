@@ -1,0 +1,357 @@
+/**
+ * 写类工具的执行：把后端下发的工具调用落到画布上，再把结果回传给挂起的工具循环。
+ *
+ * 这些函数都要用画布（graph），所以收成一个 composable。组件里调用时自己 inject 一次即可，
+ * 状态都在 useAgent / useGraph 里，各自持有一份不会打架。
+ */
+import { inject } from "vue";
+import { toast } from "../../shared/useToast.js";
+
+export function useAgentTools() {
+  const graph = inject("canvasGraph");
+
+// 名字匹配用的归一化：去掉所有空白和零宽字符，再忽略大小写。
+// 清单里看着一模一样的「节点1」，实际可能带了个不可见字符或行尾空格，
+// 严格相等就会「列表里有、按名字却找不到」
+const INVISIBLE_RE = /[\s\u200b-\u200f\u2028\u2029\ufeff]/g;
+function normTitle(value) {
+  return String(value || "")
+    .replace(INVISIBLE_RE, "")
+    // 模型常把说明一起抄进名字：B [workflow]、B（类型: workflow）、「B」，统一剥掉
+    .replace(/[「」『』"'`]/g, "")
+    .replace(/[\[(（][^\])）]*[\])）]/g, "")
+    .replace(/[\]:：]+$/, "")
+    .toLowerCase();
+}
+
+function findNodeByTitle(title) {
+  const wanted = String(title || "").trim();
+  if (!wanted) return null;
+
+  // 1. 精确：store 里刚建好、还没同步到 v-model 的节点也能命中
+  if (typeof graph?.findNodeByTitle === "function") {
+    const hit = graph.findNodeByTitle(wanted);
+    if (hit) return hit;
+  }
+
+  // 2. 归一化后相等；3. 唯一前缀（模型常把标题截断成半截）
+  const list = graph?.nodes?.value || [];
+  const key = normTitle(wanted);
+  if (!key) return null;
+  const exact = list.filter((n) => normTitle(n.data?.title) === key);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return exact[0];
+  const prefixed = list.filter((n) => normTitle(n.data?.title).startsWith(key));
+  return prefixed.length === 1 ? prefixed[0] : null;
+}
+
+// 找不到节点时把画布上真实的节点名带上：模型下一轮就能改对名字，
+// 不用拿着一个不存在的名字反复重试（界面上也不再只有一句「找不到」）
+function nodeNotFound(title) {
+  const names = (graph?.nodes?.value || [])
+    .slice(0, 20)
+    .map((n) => n.data?.title)
+    .filter(Boolean);
+  const hint = names.length ? `，当前画布上有：${names.map((n) => `「${n}」`).join("、")}` : "，当前画布上没有节点";
+  return new Error(`找不到节点「${title}」${hint}`);
+}
+
+// 按文件名从素材库取回 File 对象（input / output 都找）
+async function fetchAssetFile(filename) {
+  for (const type of ["input", "output"]) {
+    const res = await fetch(
+      `/infinite_canvas/api/library/assets?type=${type}&q=${encodeURIComponent(filename)}&limit=10`
+    );
+    const data = await res.json().catch(() => null);
+    const hit = (data?.files || []).find((a) => a.filename === filename);
+    if (!hit) continue;
+    // 原图走 ComfyUI 的 /view 接口
+    const params = new URLSearchParams({
+      filename: hit.filename,
+      subfolder: hit.subfolder || "",
+      type: hit.type || type,
+    });
+    const fileRes = await fetch(`/view?${params.toString()}`);
+    if (!fileRes.ok) continue;
+    const blob = await fileRes.blob();
+    return new File([blob], filename, { type: blob.type || "image/png" });
+  }
+  return null;
+}
+
+async function fetchWorkflowFields(workflow) {
+  const res = await fetch(`/infinite_canvas/api/workflows/${encodeURIComponent(workflow)}/fields`);
+  const data = await res.json();
+  return Array.isArray(data) ? data : data.fields || [];
+}
+
+// 把模型给的值对齐到字段的真实取值：下拉框必须是选项原文。
+// 模型常把「16:9 (Widescreen)」写成「16:9」，写进参数后提交时会被 ComfyUI 校验拒掉，
+// 而且报错里看不出是哪个字段，所以在写入前先宽松匹配一次，匹配不上直接报错。
+function fitFieldValue(field, value) {
+  const kind = field?.type;
+  const label = field?.label || field?.key || "";
+  if (kind === "select") {
+    const options = field.options || [];
+    if (!options.length) return value;
+    const text = String(value ?? "").trim();
+    if (options.includes(text)) return text;
+    const probe = text.toLowerCase().replace(/\s+/g, "");
+    const same = options.find(
+      (option) => String(option).toLowerCase().replace(/\s+/g, "") === probe
+    );
+    if (same) return same;
+    const hits = probe
+      ? options.filter((option) =>
+          String(option).toLowerCase().replace(/\s+/g, "").startsWith(probe)
+        )
+      : [];
+    if (hits.length === 1) return hits[0];
+    throw new Error(`「${label}」不接受「${text}」，只能取：${options.join("、")}`);
+  }
+  if (["number", "slider", "random"].includes(kind) && typeof value === "string") {
+    const text = value.trim();
+    if (!text) return value;
+    const number = Number(text);
+    if (!Number.isFinite(number)) throw new Error(`「${label}」需要数字，收到「${text}」`);
+    return number;
+  }
+  if ((kind === "text" || kind === "textarea") && typeof value !== "string") {
+    return String(value);
+  }
+  return value;
+}
+
+// 把工具调用映射到 useGraph 的现有方法
+async function executeTool(name, args) {
+  switch (name) {
+    case "add_node": {
+      const wf = await graph.ensureWorkflows?.();
+      if (!wf) throw new Error("没有可用工作流，请先在「工作流配置」里上传工作流");
+      // 用户点名的节点常常已经在画布上，模型却又调了一次 add_node：
+      // 直接复用同名节点，避免画布上出现两个同名节点、后续按名字操作时命中错的那个
+      const wanted = String(args.title || "").trim();
+      const key = wanted ? normTitle(wanted) : "";
+      const existing = key
+        ? (graph.nodes?.value || []).find(
+            (n) => n.type === "workflow" && normTitle(n.data?.title) === key
+          )
+        : null;
+      if (existing) {
+        const target = graph.findNode?.(existing.id) || existing;
+        if (args.workflow) {
+          target.data.workflow = args.workflow;
+          target.data.params = {};
+        }
+        if (args.prompt) await graph.setNodePrompt(target.id, args.prompt);
+        return { ok: true, message: `节点「${target.data?.title || wanted}」已存在，直接复用（未新建）` };
+      }
+      // 落在当前视窗中心，并复用画布的占位计算（撞上已有节点就往下挪）：
+      // 以前是固定坐标 + 粗略碰撞，连续建几个就叠在一起
+      const id = graph.addNode(graph.slotInView?.() || { x: 0, y: 0 });
+      if (!id) throw new Error("新建节点失败");
+      // 指定了工作流就换掉默认的：以前这个参数被静默忽略，模型以为绑上了其实没有
+      if (args.workflow) {
+        const node = graph.findNode?.(id);
+        if (node) {
+          node.data.workflow = args.workflow;
+          node.data.params = {};
+        }
+      }
+      if (args.title) {
+        // renameNode 找不到节点时返回空串。这里必须当成失败，
+        // 否则会出现「提示已建好 → 实际还叫节点1 → 下一步按名字找不到」的连锁错误
+        const applied = graph.renameNode(id, args.title);
+        if (!applied) throw new Error(`节点已创建但改名「${args.title}」失败`);
+      }
+      if (args.prompt) await graph.setNodePrompt(id, args.prompt);
+      return { ok: true, message: `已新建节点「${args.title || ""}」` };
+    }
+    case "set_prompt": {
+      const node = findNodeByTitle(args.nodeTitle);
+      if (!node) throw nodeNotFound(args.nodeTitle);
+      await graph.setNodePrompt(node.id, args.text || "");
+      return { ok: true, message: `已设置「${args.nodeTitle}」提示词` };
+    }
+    case "set_param": {
+      const node = findNodeByTitle(args.nodeTitle);
+      if (!node) throw nodeNotFound(args.nodeTitle);
+      // 先拿到字段定义再写：下拉框要按 options 校准，数字字段要转成数字，
+      // 直接写原值会在运行时被 ComfyUI 校验拒掉，而且报错看不出是哪个字段
+      const fields = await fetchWorkflowFields(node.data.workflow);
+      const target = fields.find((f) => f.key === args.field || f.label === args.field);
+      if (!target) throw new Error(`节点「${args.nodeTitle}」没有字段「${args.field}」`);
+      const value = fitFieldValue(target, args.value);
+      const params = { ...(node.data.params || {}) };
+      params[target.nodeId] = { ...(params[target.nodeId] || {}), [target.key]: value };
+      // 走画布的统一写入：store 与 v-model 两份对象一起更新，
+      // 否则快照里还是旧参数，助手会误以为没设置成功
+      graph.writeParams?.(node.id, params) ?? (node.data.params = params);
+      return { ok: true, message: `已设置「${args.nodeTitle}」${target.label || target.key}` };
+    }
+    case "run_node": {
+      const node = findNodeByTitle(args.nodeTitle);
+      if (!node) throw nodeNotFound(args.nodeTitle);
+      // mode=rerun：原地重跑，先丢弃节点上已有的产物，新结果覆盖回该节点。
+      // 否则（默认 dispatch）和画布上点运行一致：有产物就派发下游，原节点保留
+      const rerun = String(args.mode || "").trim() === "rerun";
+      if (rerun) {
+        graph.setNodeMedia?.(node.id, []);
+        graph.runShotNode(node.id);
+        return { ok: true, message: `已原地重跑「${args.nodeTitle}」，原有产物已丢弃，新结果会覆盖到该节点` };
+      }
+      const inPlace = !!node.data?.fromPreprocess;
+      const ownCount = (node.data?.media || []).length;
+      const inputCount = (node.data?.inputMedia || []).length;
+      const targetId = !inPlace && ownCount ? graph.spawnChildNode(node.id) : node.id;
+      graph.runShotNode(targetId);
+      return {
+        ok: true,
+        message:
+          targetId === node.id
+            ? `已提交运行「${args.nodeTitle}」${inputCount ? `，用 ${inputCount} 张上游素材作输入` : ""}，结果会填到这个节点`
+            : `「${args.nodeTitle}」自身已有 ${ownCount} 张产物，已派发一个新的下游节点运行，`
+              + "结果落在新节点上（画布上会多出一个节点）",
+      };
+    }
+    case "connect_nodes": {
+      const from = findNodeByTitle(args.from);
+      const to = findNodeByTitle(args.to);
+      if (!from) throw new Error(`找不到上游节点「${args.from}」`);
+      if (!to) throw new Error(`找不到下游节点「${args.to}」`);
+      if (from.id === to.id) throw new Error(`「${args.from}」和「${args.to}」是同一个节点，不能自己连自己`);
+      // 重复连线会画出两条重叠的线，也重复触发素材继承：已经连上就跳过
+      const linked = (graph.edges?.value || []).some(
+        (edge) => edge.source === from.id && edge.target === to.id
+      );
+      if (!linked) graph.addEdge(from.id, null, to.id, null);
+      graph.inheritMedia(from.id, to.id);
+      // 把继承到的素材数量回给模型：它据此就知道下游已经拿到上游的图、
+      // 下一步直接跑下游节点即可，不用再跑一遍上游
+      const fed = (graph.findNode?.(to.id)?.data?.inputMedia || to.data?.inputMedia || []).length;
+      return {
+        ok: true,
+        message:
+          `${linked ? "原本已相连" : "已连接"}「${args.from}」→「${args.to}」` +
+          (fed ? `，${args.to} 现有 ${fed} 张输入素材` : ""),
+      };
+    }
+    case "delete_node": {
+      const node = findNodeByTitle(args.nodeTitle);
+      if (!node) throw nodeNotFound(args.nodeTitle);
+      graph.deleteNode(node.id);
+      return { ok: true, message: `已删除节点「${args.nodeTitle}」` };
+    }
+    case "attach_media": {
+      const node = findNodeByTitle(args.nodeTitle);
+      if (!node) throw nodeNotFound(args.nodeTitle);
+      const file = await fetchAssetFile(args.filename);
+      if (!file) throw new Error(`素材库里找不到「${args.filename}」`);
+      const ok = graph.appendMedia(node.id, [file]);
+      if (!ok) throw new Error(`挂载素材到「${args.nodeTitle}」失败`);
+      return { ok: true, message: `已把「${args.filename}」挂到「${args.nodeTitle}」` };
+    }
+    default:
+      throw new Error(`未知工具: ${name}`);
+  }
+}
+
+// 把这次生成的产物摆到画布上：新开一个节点，素材直接用现成的 /view 引用
+function addResultToCanvas(res) {
+  const items = graph.itemsFromRefs?.(res.refs || []);
+  if (!items || !items.length) return;
+  // 单独进撤销栈：加错了能 Ctrl+Z 退回去
+  graph.captureUndo?.();
+  // 落在当前视窗中心，并复用画布的占位计算：被占用了就往下挪，不会压在已有节点上
+  const slot = graph.slotInView?.() || { x: (graph.viewport?.value?.x || 0) + 240, y: (graph.viewport?.value?.y || 0) + 180 };
+  const id = graph.addNode(slot);
+  if (!id) return;
+  graph.appendItems?.(id, items);
+  // 节点标题用工作流名（取素材时是「素材」），方便一眼看出这批文件是哪来的
+  const title = res.label || res.workflow;
+  if (title) graph.renameNode?.(id, title);
+}
+
+async function runToolOp(op) {
+  if (op.state === "running" || op.state === "done") return;
+  op.state = "running";
+  op.result = null;
+  // 每个工具操作单独进撤销栈：AI 改错了能 Ctrl+Z 退回去，和手动操作一致
+  graph.captureUndo?.();
+  let result;
+  try {
+    result = await executeTool(op.name, op.args);
+  } catch (err) {
+    result = { error: true, message: err.message };
+  }
+  op.result = result;
+  op.state = "done";
+  // 先把最新画布上报后端再回传结果：否则助手下一步 list_nodes / get_node
+  // 读到的还是执行前的旧快照，会出现「刚建好却说画布是空的」
+  try {
+    await graph.reportCanvasSnapshot?.();
+  } catch {
+    /* 上报失败不影响工具结果 */
+  }
+  // 把执行结果回传后端，唤醒挂起的工具循环
+  try {
+    await fetch("/infinite_canvas/api/agent/tool-result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        canvas: graph.canvasIdOf?.() || "",
+        command_id: op.commandId,
+        result,
+      }),
+    });
+  } catch {
+    /* 回传失败时后端会超时，不影响前端展示 */
+  }
+}
+
+// 忽略：除了把卡片标成已忽略，还得告诉后端，否则它会一直挂着等这个结果
+// （后端最多等 300 秒才超时，期间这条对话就一直是「卡住」的状态）
+function dismissOps(ops) {
+  for (const op of ops || []) {
+    if (op.state !== "pending") continue;
+    op.state = "dismissed";
+    fetch("/infinite_canvas/api/agent/tool-result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        canvas: graph.canvasIdOf?.() || "",
+        command_id: op.commandId,
+        result: { dismissed: true, message: "用户忽略了该操作，没有执行" },
+      }),
+    }).catch(() => {});
+  }
+}
+
+// 任务卡上的「中断」：只停当前这个工作流，对话继续
+async function stopGenerating(msg) {
+  if (!msg.generating || msg.stopping) return;
+  msg.stopping = true;
+  try {
+    const res = await fetch("/infinite_canvas/api/agent/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ canvas: graph.canvasIdOf?.() || "" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.action === "idle") {
+      // 任务其实已经跑完了，只是结果还没推下来：等 SSE 推 result，别把卡片清早了
+      msg.stopping = false;
+      return;
+    }
+    msg.generating = null;
+    // 复位：同一条消息后面再跑生成时，按钮不能还停在「中断中…」
+    msg.stopping = false;
+    toast("已中断");
+  } catch {
+    msg.stopping = false;
+    toast.error("中断失败，请重试");
+  }
+}
+
+  return { executeTool, addResultToCanvas, runToolOp, dismissOps, stopGenerating };
+}

@@ -1,11 +1,12 @@
 import { createApp } from "vue";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
-import "./styles/base.css";
-import App from "./App.vue";
-import { useTheme } from "./composables/useTheme.js";
-import { hydrateKeymap } from "./keymap.js";
-import { installAutofillGuard } from "./autofill.js";
+import "./shared/styles/tokens.css";
+import "./shared/styles/base.css";
+import App from "./app/App.vue";
+import { useTheme } from "./shared/useTheme.js";
+import { hydrateKeymap } from "./shared/keyboard/keymap.js";
+import { installAutofillGuard } from "./shared/utils/autofill.js";
 
 // 挂载前先应用主题，避免刷新时闪一下默认暗色
 useTheme();

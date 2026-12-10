@@ -1,0 +1,36 @@
+/* 浮层进出场动画：气泡类（向上浮）、下拉类（向下落）、淡入。
+   三个动效被多个浮层组件共用，scoped 样式穿不过组件边界，所以放全局一份。 */
+
+/* 弹出 / 收起：淡入 + 上浮一点点 + 轻微放大 */
+.ap-pop-enter-active,
+.ap-pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-pop-enter-from,
+.ap-pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+}
+
+/* 气泡从按钮下方落下来（和 .ap-pop 的向上浮区分开） */
+.ap-drop-enter-active,
+.ap-drop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.ap-drop-enter-from,
+.ap-drop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.96);
+}
+
+.ap-fade-enter-active,
+.ap-fade-leave-active {
+  transition: opacity 0.15s;
+}
+
+.ap-fade-enter-from,
+.ap-fade-leave-to {
+  opacity: 0;
+}
