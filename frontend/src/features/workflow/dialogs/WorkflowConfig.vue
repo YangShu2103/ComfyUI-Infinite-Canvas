@@ -164,7 +164,7 @@ import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import WorkflowPreview from "../preview/index.vue";
 import NodeFields from "../preview/NodeFields.vue";
 import Node from "../../canvas/node/Node.vue";
-import { closeDialog, isDialogOpen } from "../../../dialogs.js";
+import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { withFieldIds } from "../../../shared/useWorkflowFields.js";
 import { isTextType } from "../utils/fieldType.js";
 import { toast } from "../../../shared/useToast.js";

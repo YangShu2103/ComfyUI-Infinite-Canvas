@@ -6,7 +6,7 @@
           v-if="fields.length"
           ref="fieldsEl"
           class="panel-fields"
-          :class="{ 'is-drop-end': preview && canDropField && dropIndex >= gridFields.length }"
+          :class="{ 'is-drop-end': preview && canDropField && dropIndex >= fields.length }"
           @dragover="preview && $emit('dragover', $event)"
           @dragleave="preview && $emit('dragleave', $event)"
           @drop="preview && $emit('drop', $event)"

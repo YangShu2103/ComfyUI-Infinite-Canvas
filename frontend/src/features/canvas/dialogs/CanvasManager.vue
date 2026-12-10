@@ -143,7 +143,7 @@ export const meta = { key: "canvas", title: "画布管理", order: 1 };
 <script setup>
 import { computed, inject, nextTick, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
-import { closeDialog, isDialogOpen } from "../../../dialogs.js";
+import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 
 const key = "canvas";
 const title = "画布管理";

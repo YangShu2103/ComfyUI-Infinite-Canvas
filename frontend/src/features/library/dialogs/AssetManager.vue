@@ -266,7 +266,7 @@ export const meta = { key: "assets", title: "资产管理", order: 2 };
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
-import { closeDialog, isDialogOpen } from "../../../dialogs.js";
+import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { toast } from "../../../shared/useToast.js";
 
 const key = "assets";

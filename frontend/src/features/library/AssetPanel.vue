@@ -285,7 +285,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import "./styles/dock-shared.css";
-import { openDialog } from "../../dialogs.js";
+import { openDialog } from "../../shared/dialogState.js";
 import { toast } from "../../shared/useToast.js";
 import PreviewBubble from "./PreviewBubble.vue";
 import {

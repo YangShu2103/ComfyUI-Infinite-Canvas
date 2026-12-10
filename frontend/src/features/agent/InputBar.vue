@@ -430,7 +430,7 @@ import {
   viewUrlOf,
 } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
-import { openDialog } from "../../dialogs.js";
+import { openDialog } from "../../shared/dialogState.js";
 import { modeLabel } from "./utils/skillModes.js";
 import { textMeta } from "./utils/agentText.js";
 // 拖资产库 / 画布节点素材进输入区：载荷和画布那边是同一套私有类型
