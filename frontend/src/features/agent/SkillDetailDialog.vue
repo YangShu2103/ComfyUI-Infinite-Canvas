@@ -47,15 +47,8 @@
           </div>
         </div>
         <div v-if="error" class="an-error">{{ error }}</div>
-        <div v-if="pendingDel" class="mg-del">
-          <span>删除「{{ detail.name }}」？正文和 references 会一起删掉。</span>
-          <div class="an-actions">
-            <button class="an-btn" type="button" @click="pendingDel = ''">取消</button>
-            <button class="an-btn is-danger" type="button" :disabled="busy" @click="remove">删除</button>
-          </div>
-        </div>
-        <div v-else class="an-actions">
-          <button class="an-btn is-danger" type="button" @click="pendingDel = detail.id">删除</button>
+        <div class="an-actions">
+          <button class="an-btn is-danger" type="button" :disabled="busy" @click="remove">删除</button>
           <button class="an-btn is-primary" type="button" :disabled="busy" @click="save">
             {{ busy ? "保存中…" : "保存" }}
           </button>
@@ -78,6 +71,7 @@ import { ref } from "vue";
 import FloatingWindow from "../../ui/FloatingWindow.vue";
 import { fetchSkillDetail, fetchSkillFile, saveSkill, removeSkill } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
+import { confirm } from "../../shared/confirm.js";
 import { SKILL_MODES, modeLabel } from "./utils/skillModes.js";
 import { fmtBytes } from "./utils/bytes.js";
 import "./styles/dialog.css";
@@ -88,7 +82,6 @@ const busy = ref(false);
 const error = ref("");
 const name = ref("");
 const mode = ref("addon");
-const pendingDel = ref("");
 // 正在看哪个文件：null = 看 SKILL.md 正文
 const file = ref(null); // {path, content, truncated}
 const fileBusy = ref(false);
@@ -99,7 +92,6 @@ async function open(id) {
   detail.value = null;
   file.value = null;
   error.value = "";
-  pendingDel.value = "";
   await load(id);
 }
 
@@ -138,7 +130,6 @@ function close() {
   detail.value = null;
   file.value = null;
   error.value = "";
-  pendingDel.value = "";
 }
 
 async function save() {
@@ -158,9 +149,16 @@ async function save() {
 }
 
 async function remove() {
-  const id = pendingDel.value;
-  if (!id || busy.value) return;
-  const label = detail.value ? detail.value.name : id;
+  if (!detail.value || busy.value) return;
+  const id = detail.value.id;
+  const label = detail.value.name;
+  const ok = await confirm({
+    title: `删除「${label}」？`,
+    text: "正文和 references 会一起删掉，无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   busy.value = true;
   error.value = "";
   try {
@@ -282,16 +280,4 @@ defineExpose({ open });
   font-size: 10.5px;
 }
 
-.mg-del {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 10px;
-  border: 1px solid var(--c-danger);
-  border-radius: 10px;
-  background: var(--c-danger-soft, color-mix(in srgb, var(--c-danger) 10%, transparent));
-  color: var(--c-text);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
 </style>

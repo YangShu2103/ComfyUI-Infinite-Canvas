@@ -268,6 +268,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { toast } from "../../../shared/useToast.js";
+import { confirm } from "../../../shared/confirm.js";
 
 const key = "assets";
 const title = "资产管理";
@@ -508,7 +509,13 @@ function refsOf(files) {
 async function removeFiles(files) {
   if (!files.length) return;
   const names = files.length > 1 ? `${files.length} 个素材` : files[0].filename;
-  if (!window.confirm(`确定删除 ${names}？删除后无法恢复。`)) return;
+  const ok = await confirm({
+    title: `删除 ${names}？`,
+    text: "删除后无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const response = await fetch("/infinite_canvas/api/library/delete", {
       method: "POST",

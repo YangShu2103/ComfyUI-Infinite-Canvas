@@ -101,37 +101,6 @@
 
       <div v-if="message" class="cm-msg">{{ message }}</div>
 
-      <!-- 删除确认：可选是否连画布收藏一起删除 -->
-      <div v-if="pendingDelete" class="cm-confirm-mask" @click.self="pendingDelete = null">
-        <div class="cm-confirm">
-          <p class="cm-confirm-title">
-            {{
-              pendingDelete.ids.length > 1
-                ? `删除选中的 ${pendingDelete.ids.length} 个画布？`
-                : `删除画布「${pendingDelete.names[0]}」？`
-            }}
-          </p>
-          <p class="cm-confirm-text">画布删除后不可恢复。</p>
-
-          <label class="cm-confirm-check">
-            <input v-model="pendingDelete.dropAssets" type="checkbox" />
-            <span>同时删除这些画布的收藏资产</span>
-          </label>
-
-          <p class="cm-confirm-hint">
-            {{
-              pendingDelete.dropAssets
-                ? "收藏目录会一起清空，无法恢复。"
-                : "收藏会保留在「资产库 → 全部画布」里，画布名后面标注「已删除」。"
-            }}
-          </p>
-
-          <div class="cm-confirm-actions">
-            <button class="cm-btn" type="button" @click="pendingDelete = null">取消</button>
-            <button class="cm-btn is-danger" type="button" @click="confirmDelete">删除</button>
-          </div>
-        </div>
-      </div>
     </div>
   </FloatingWindow>
 </template>
@@ -144,6 +113,7 @@ export const meta = { key: "canvas", title: "画布管理", order: 1 };
 import { computed, inject, nextTick, ref, watch } from "vue";
 import FloatingWindow from "../../../ui/FloatingWindow.vue";
 import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
+import { ask } from "../../../shared/confirm.js";
 
 const key = "canvas";
 const title = "画布管理";
@@ -169,7 +139,6 @@ const editingId = ref("");
 const editingName = ref("");
 const editInput = ref(null);
 // 删除确认弹窗：ids 待删画布、names 用于提示、dropAssets 是否连收藏一起删
-const pendingDelete = ref(null);
 
 // 打开弹窗时刷新列表（其他页面可能刚改过）
 watch(
@@ -248,24 +217,35 @@ async function commitRename(item) {
 }
 
 async function removeOne(item) {
-  pendingDelete.value = { ids: [item.id], names: [item.name], dropAssets: false };
+  askDelete([item.id], [item.name]);
 }
 
 async function removeSelected() {
   if (!selected.value.length) return;
-  const names = list.value
-    .filter((item) => selected.value.includes(item.id))
-    .map((item) => item.name);
-  pendingDelete.value = { ids: [...selected.value], names, dropAssets: false };
+  const ids = [...selected.value];
+  const names = list.value.filter((item) => ids.includes(item.id)).map((item) => item.name);
+  askDelete(ids, names);
 }
 
-// 弹窗里确认后才真正删除；勾选「同时删除收藏」才连 property 目录一起清掉
-async function confirmDelete() {
-  const job = pendingDelete.value;
-  pendingDelete.value = null;
-  if (!job) return;
+// 统一确认框里问一句；勾了「同时删除收藏」才连 property 目录一起清掉
+async function askDelete(ids, names) {
+  const result = await ask({
+    title:
+      ids.length > 1 ? `删除选中的 ${ids.length} 个画布？` : `删除画布「${names[0]}」？`,
+    text: "画布删除后不可恢复。",
+    confirmText: "删除",
+    danger: true,
+    checkbox: {
+      label: "同时删除这些画布的收藏资产",
+      hint: (checked) =>
+        checked
+          ? "收藏目录会一起清空，无法恢复。"
+          : "收藏会保留在「资产库 → 全部画布」里，画布名后面标注「已删除」。",
+    },
+  });
+  if (!result) return;
   try {
-    const removed = await remove(job.ids, { keepAssets: !job.dropAssets });
+    const removed = await remove(ids, { keepAssets: !result.checked });
     selected.value = selected.value.filter((id) => !removed.includes(id));
   } catch (error) {
     message.value = error.message || "删除失败";
@@ -533,69 +513,4 @@ html[data-theme="light"] .cm-state.is-dirty {
   color: #a8701f;
 }
 
-/* 删除确认弹窗 */
-.cm-confirm-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, #000 48%, transparent);
-}
-
-.cm-confirm {
-  width: 344px;
-  padding: 16px 18px;
-  border: 1px solid var(--c-line-strong);
-  border-radius: 14px;
-  background: var(--c-surface);
-  box-shadow: 0 24px 60px var(--c-shadow);
-}
-
-.cm-confirm-title {
-  margin: 0 0 6px;
-  color: var(--c-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.cm-confirm-text {
-  margin: 0 0 12px;
-  color: var(--c-muted);
-  font-size: 12px;
-}
-
-.cm-confirm-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 10px;
-  border: 1px solid var(--c-line);
-  border-radius: 8px;
-  color: var(--c-text);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.cm-confirm-check input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--c-danger);
-  cursor: pointer;
-}
-
-.cm-confirm-hint {
-  margin: 8px 2px 0;
-  color: var(--c-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.cm-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 14px;
-}
 </style>

@@ -461,8 +461,9 @@ export function useGraphClipboard({
   function onCopyPasteKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
     // 面板里选中的文字要能正常复制 / 撤销，不能拿来复制节点：
-    // 这里一旦放过去，writeClipboardEnvelope 会清掉用户的选区再把节点文本写进剪贴板
-    if (isTypingTarget(event.target) || hasForeignSelection()) return;
+    // 这里一旦放过去，writeClipboardEnvelope 会清掉用户的选区再把节点文本写进剪贴板。
+    // 焦点在弹窗 / 面板里（比如确认对话框的按钮上）时也不该动到画布
+    if (isTypingTarget(event.target) || hasForeignSelection() || isUiSurface(event.target)) return;
 
     const action = matchShortcut(event, "canvas");
     if (action === "canvas.undo") {
@@ -559,7 +560,7 @@ export function useGraphClipboard({
   // 打包选中节点（默认 Shift + G）：把框选的节点打包成一个素材节点
   function onPackKey(event) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (isTypingTarget(event.target) || hasForeignSelection()) return;
+    if (isTypingTarget(event.target) || hasForeignSelection() || isUiSurface(event.target)) return;
     if (matchShortcut(event, "canvas") !== "canvas.pack") return;
     if (packSelection()) event.preventDefault();
   }
@@ -577,6 +578,9 @@ export function useGraphClipboard({
     // 输入框里的删除键照常（否则面板输入框里删不了字），也不用管画布
     if (isTypingTarget(event.target)) return;
     if (matchShortcut(event, "canvas") !== "canvas.delete") return;
+    // 自己管按键的编辑器（边界框画布、时间轴）：它们就长在节点面板里，
+    // 这里要是先 stopPropagation，事件根本到不了它们的处理函数 —— Delete 就删不掉画框了
+    if (event.target instanceof Element && event.target.closest("[data-own-keys]")) return;
     // 焦点在面板 / 参数面板 / 弹窗里，或画布外还有文本选区：这次按键不该动画布
     if (hasForeignSelection() || isUiSurface(event.target)) {
       event.stopPropagation();

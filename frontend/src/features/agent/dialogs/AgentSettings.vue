@@ -118,8 +118,22 @@
                 >
                   思考
                 </button>
-                <button class="as-chip-x" type="button" title="移除这个模型" @click="removeModel(active.id, m)">
-                  ×
+                <button
+                  class="as-chip-x"
+                  type="button"
+                  title="移除这个模型"
+                  aria-label="移除这个模型"
+                  @click="removeModel(active.id, m)"
+                >
+                  <svg viewBox="0 0 12 12" width="9" height="9" aria-hidden="true">
+                    <path
+                      d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                    />
+                  </svg>
                 </button>
               </span>
               <span v-if="!active.models.length" class="as-chips-empty">
@@ -272,8 +286,22 @@
                   <div class="as-chips">
                     <span v-for="v in active.thinking_values" :key="v" class="as-chip">
                       <span class="as-chip-value">{{ v }}</span>
-                      <button class="as-chip-x" type="button" title="移除这个可选值" @click="removeThinkingValue(v)">
-                        ×
+                      <button
+                        class="as-chip-x"
+                        type="button"
+                        title="移除这个可选值"
+                        aria-label="移除这个可选值"
+                        @click="removeThinkingValue(v)"
+                      >
+                        <svg viewBox="0 0 12 12" width="9" height="9" aria-hidden="true">
+                          <path
+                            d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            stroke-linecap="round"
+                          />
+                        </svg>
                       </button>
                     </span>
                     <!-- 添加框就放在 chip 末尾：回车即加，不额外占一行 -->
@@ -1164,15 +1192,20 @@ async function save() {
 }
 
 .as-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 20px;
   height: 22px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--c-muted);
-  font-size: 13px;
-  line-height: 1;
   cursor: pointer;
+}
+
+.as-chip-x svg {
+  display: block;
 }
 
 .as-chip-x:hover {

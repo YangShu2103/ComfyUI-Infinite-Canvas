@@ -3,6 +3,7 @@
     ref="editorEl"
     class="tl-editor nowheel"
     tabindex="0"
+    data-own-keys
     @keydown="onKeyDown"
   >
     <!-- 预览：浮在节点上方，尺寸按项目比例受节点宽度 / 最大高度约束；未选中节点时隐藏 -->

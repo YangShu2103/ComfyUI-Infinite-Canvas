@@ -4,7 +4,6 @@ import asyncio
 import os
 import time
 from .library import _AUDIO_EXTS, _VIDEO_EXTS, _asset_path
-from .settings import _load_settings
 
 
 # 节点定义的下拉选项按「地址|类名」缓存，配置面板反复打开时不再请求 ComfyUI
@@ -26,9 +25,6 @@ def _comfy_base(request):
             return f"http://127.0.0.1:{int(port)}"
     except Exception:
         pass
-    configured = _load_settings().get("comfy_address", "")
-    if configured:
-        return configured.rstrip("/")
     return str(request.url.origin())
 
 

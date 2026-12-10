@@ -49,10 +49,19 @@
           class="history-stop"
           type="button"
           title="停止这个任务"
+          aria-label="停止这个任务"
           :disabled="!!abortingId"
           @click="abortTask(item)"
         >
-          ×
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+            <path
+              d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            />
+          </svg>
         </button>
       </article>
       <article
@@ -69,10 +78,19 @@
           class="history-stop"
           type="button"
           title="从队列移出"
+          aria-label="从队列移出"
           :disabled="!!abortingId"
           @click="abortTask(item)"
         >
-          ×
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+            <path
+              d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            />
+          </svg>
         </button>
       </article>
     </section>
@@ -255,14 +273,16 @@ onBeforeUnmount(stopQueueHistory);
   place-items: center;
   width: 24px;
   height: 24px;
-  padding: 0 0 1px;
+  padding: 0;
   border: 1px solid var(--c-line);
   border-radius: 7px;
   background: transparent;
   color: var(--c-muted);
-  font-size: 15px;
-  line-height: 1;
   cursor: pointer;
+}
+
+.history-stop svg {
+  display: block;
 }
 
 .history-stop:hover:not(:disabled) {

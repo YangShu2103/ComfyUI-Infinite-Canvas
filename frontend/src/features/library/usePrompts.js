@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { PROMPT_DRAG_TYPE } from "../../shared/assetDrag.js";
+import { confirm } from "../../shared/confirm.js";
 import { toast } from "../../shared/useToast.js";
 import { useLibrary } from "./useLibrary.js";
 
@@ -121,6 +122,13 @@ export async function saveName(item) {
 }
 
 export async function removePrompt(item) {
+  const ok = await confirm({
+    title: `删除「${item.name || "未命名"}」？`,
+    text: "这条收藏的提示词会一起删掉，无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const response = await fetch(
       `/infinite_canvas/api/library/prompts/${encodeURIComponent(item.id)}`,

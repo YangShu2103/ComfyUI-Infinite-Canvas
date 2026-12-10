@@ -5,6 +5,7 @@
       class="flow-wrap"
       :class="{ 'is-drop-file': dragging, 'is-far': isFarZoom }"
       @dblclick.capture="onDblClick"
+      @click.capture="blurChromeButton"
       @mousemove.passive="onCanvasPointerMove"
       @mouseleave="clearPastePointer"
       @click="rememberNode"
@@ -88,6 +89,9 @@
     <!-- 全站轻提示：所有「已保存 / 已复制 / 失败」都走这一个出口 -->
     <ToastHost />
 
+    <!-- 全站二次确认：confirm() / prompt() 统一在这里渲染，不再各写气泡 -->
+    <ConfirmHost />
+
     <!-- Shift 拖动节点时的素材影子：跟手一张缩略图 + 数量，落到目标节点上松手即添加 -->
     <Teleport to="body">
       <div
@@ -123,6 +127,7 @@ import TabBar from "./features/canvas/TabBar.vue";
 import AgentPanel from "./features/agent/AgentPanel.vue";
 import LibraryDock from "./features/library/LibraryDock.vue";
 import ToastHost from "./ui/ToastHost.vue";
+import ConfirmHost from "./ui/ConfirmHost.vue";
 import { dialogs } from "./dialogs.js";
 import { openDialog, closeAllDialogs } from "./shared/dialogState.js";
 import { useGraph } from "./features/canvas/useGraph.js";
@@ -268,6 +273,17 @@ function rememberNode(event) {
   lastNodeId.value = el.dataset.id;
   // 点开的节点不再算框选，参数面板正常展开
   boxSelectedIds.delete(el.dataset.id);
+}
+
+// 鼠标点完工具栏 / 右上角胶囊上的按钮就让它失焦。
+// Shift 是画布上的框选手势键，按钮留着焦点时按下 Shift，浏览器会把输入方式切回键盘、
+// 给按钮补一圈默认焦点框，看着像画布上误触发了一个选框。
+// 键盘触发的 click（Tab + Enter）detail 为 0，那种情况保留焦点，方便接着用键盘操作
+function blurChromeButton(event) {
+  if (event.detail === 0) return;
+  const btn = event.target instanceof Element ? event.target.closest("button") : null;
+  if (!btn || !btn.closest(".tabbar-row, .library-dock")) return;
+  btn.blur();
 }
 
 function focusLastNode() {
@@ -1130,6 +1146,23 @@ async function onDrop(event) {
 .flow-wrap .vue-flow {
   width: 100%;
   height: 100%;
+}
+
+/* 画布本身不参与文本选中：Shift 是「框选节点」的手势键，
+   按住它在画布上拖动时，浏览器会顺手把经过的文字刷蓝（连工具栏的文字一起），
+   留下的那段选区还会让「画布外有选区」的判定成立，Delete / Backspace 直接失效 */
+.flow-wrap .vue-flow,
+.flow-wrap :deep(.vue-flow *) {
+  user-select: none;
+}
+
+/* 需要选字的地方还回来：提示词框、参数输入、显式标记 .selectable 的文本 */
+.flow-wrap :deep(.vue-flow input),
+.flow-wrap :deep(.vue-flow textarea),
+.flow-wrap :deep(.vue-flow select),
+.flow-wrap :deep(.vue-flow [contenteditable]:not([contenteditable="false"])),
+.flow-wrap :deep(.vue-flow .selectable) {
+  user-select: text;
 }
 
 /* Vue Flow 节点容器自带样式，这里只做最小覆盖 */

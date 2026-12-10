@@ -31,20 +31,12 @@
             </svg>
           </button>
         </div>
-        <!-- 二次确认：盖在列表上方，避免用系统 alert 打断整个页面 -->
-        <Transition name="ap-pop">
-          <div v-if="pendingDel" class="ap-conv-confirm" @click.stop>
-            <span class="ap-conv-confirm-text">删除「{{ pendingName }}」？</span>
-            <button class="ap-conv-confirm-btn" type="button" @click="pendingDel = ''">取消</button>
-            <button class="ap-conv-confirm-btn is-danger" type="button" @click="confirmRemove">删除</button>
-          </div>
-        </Transition>
         <div class="ap-conv-list">
           <div
             v-for="s in sessions"
             :key="s.id"
             class="ap-conv-item"
-            :class="{ 'is-active': s.id === currentId, 'is-confirming': s.id === pendingDel }"
+            :class="{ 'is-active': s.id === currentId }"
             @click="pick(s.id)"
           >
             <span class="ap-conv-ico" aria-hidden="true">
@@ -154,13 +146,11 @@ import {
   createSession,
 } from "./useAgent.js";
 import { useOutsideClose } from "./useFloating.js";
+import { confirm } from "../../shared/confirm.js";
 import "./styles/dialog.css";
 
 const rootEl = ref(null);
 const convOpen = ref(false);
-// 等二次确认的那条对话（点 × 先挂到这里，气泡里出确认条，不再弹系统 alert）
-const pendingDel = ref("");
-const pendingName = computed(() => sessions.value.find((s) => s.id === pendingDel.value)?.name || "");
 
 const currentSessionName = computed(
   () => sessions.value.find((s) => s.id === currentId.value)?.name || "新对话"
@@ -168,7 +158,7 @@ const currentSessionName = computed(
 
 // 点面板外面收起：这段以前在 AgentPanel 的 onDocPointerDown 里按 class 判断，
 // 拆成子组件后父级拿不到这里的 DOM，改成自己盯自己的根节点
-useOutsideClose(rootEl, computed(() => convOpen.value || !!pendingDel.value), close);
+useOutsideClose(rootEl, convOpen, close);
 
 function toggle() {
   convOpen.value = !convOpen.value;
@@ -176,7 +166,6 @@ function toggle() {
 
 function close() {
   convOpen.value = false;
-  pendingDel.value = "";
 }
 
 function pick(id) {
@@ -185,16 +174,18 @@ function pick(id) {
   switchSession(id);
 }
 
-/** 点某条对话的 ×：先挂起，等气泡上那条确认 */
-function remove(id) {
-  pendingDel.value = id;
-}
-
-function confirmRemove() {
-  const id = pendingDel.value;
-  pendingDel.value = "";
+/** 点某条对话的 ×：先问一句再删（统一走全局确认框） */
+async function remove(id) {
+  const name = sessions.value.find((s) => s.id === id)?.name || "这条对话";
+  const ok = await confirm({
+    title: `删除「${name}」？`,
+    text: "对话记录会一起删掉，无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   convOpen.value = false;
-  if (id) removeSession(id);
+  removeSession(id);
 }
 
 // ---------------------------------------------------------------- 改名
@@ -204,7 +195,6 @@ const editingName = ref("");
 const renameEl = ref(null);
 
 function startRename(session) {
-  pendingDel.value = "";
   editingId.value = session.id;
   editingName.value = session.name;
   nextTick(() => {
@@ -331,69 +321,6 @@ function confirmNewDialog() {
 }
 
 /* 二次确认：浮在气泡顶部，脱离文档流，不会把列表往下挤 */
-.ap-conv-confirm {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  top: 4px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 4px 0 7px;
-  box-sizing: border-box;
-  border: 1px solid var(--c-line-strong);
-  border-radius: 8px;
-  background: var(--c-surface-3);
-  box-shadow: 0 8px 20px var(--c-shadow);
-}
-
-.ap-conv-confirm-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--c-text);
-  font-size: 11.5px;
-}
-
-.ap-conv-confirm-btn {
-  flex: none;
-  padding: 2px 7px;
-  border: 1px solid var(--c-line);
-  border-radius: 6px;
-  background: var(--c-surface);
-  color: var(--c-muted);
-  font-family: inherit;
-  font-size: 11px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.ap-conv-confirm-btn:hover {
-  color: var(--c-text);
-  border-color: var(--c-line-strong);
-}
-
-.ap-conv-confirm-btn.is-danger {
-  color: var(--c-danger);
-  border-color: var(--c-danger);
-}
-
-.ap-conv-confirm-btn.is-danger:hover {
-  background: var(--c-danger);
-  color: var(--c-surface);
-}
-
-/* 等待确认的那一条：压一层底色，一眼看出要删谁 */
-.ap-conv-item.is-confirming {
-  background: var(--c-hover);
-  box-shadow: inset 0 0 0 1px var(--c-danger);
-}
-
 .ap-conv-list {
   max-height: 268px;
   overflow-y: auto;

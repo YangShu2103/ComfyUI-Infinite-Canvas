@@ -91,8 +91,23 @@
         <span class="prompt-type-tag">{{ item.type || "通用" }}</span>
       </div>
       <p class="prompt-text">{{ item.text }}</p>
-      <button class="item-del" type="button" title="删除" @click.stop="removePrompt(item)">
-        ×
+      <button
+        class="item-del"
+        type="button"
+        title="删除"
+        aria-label="删除这条提示词"
+        @click.stop="removePrompt(item)"
+      >
+        <!-- 用 svg 而不是「×」字符：字符自带基线偏移，在圆钮里怎么调都对不中 -->
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
+          <path
+            d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          />
+        </svg>
       </button>
     </article>
     <p v-if="!filteredPrompts.length" class="lib-empty">
@@ -467,6 +482,9 @@ watch(promptsVersion, loadPrompts);
   position: absolute;
   top: 4px;
   right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -474,8 +492,6 @@ watch(promptsVersion, loadPrompts);
   border-radius: 50%;
   background: transparent;
   color: var(--c-muted);
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
 }
 

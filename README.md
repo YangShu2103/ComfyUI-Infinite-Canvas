@@ -220,7 +220,7 @@ npm run dev     # 本地调试：http://localhost:5173
 npm run build   # 构建到 frontend/dist，ComfyUI 直接加载
 ```
 
-- `vite dev` 下「工作流配置」可以填后端地址；打包上线后固定用当前 ComfyUI。
+- 本地调试要连别的 ComfyUI（含线上）时，在 `frontend/.env.local` 里写 `COMFYUI_URL=http://host:8188`，dev server 会把它当作 `/infinite_canvas/api`、`/view`、`/ws` 的代理目标；不写就默认 `127.0.0.1:8188`。这个文件在 `.gitignore` 里，不会进仓库
 
 - 改完前端记得 `npm run build`；改 `web/infinite_canvas.js` 或 `__init__.py` 需要**重启 ComfyUI**。
 
@@ -232,6 +232,7 @@ ComfyUI-Infinite-Canvas/
 ├── core/                  # 后端实现（按域分模块）
 │   ├── paths.py           #   目录常量
 │   ├── settings.py        #   设置读写
+│   ├── secret.py          #   API Key 加密（enc:v1:）与主密钥
 │   ├── library.py         #   资产库与提示词库
 │   ├── property.py        #   收藏夹
 │   ├── workflows.py       #   工作流与字段
@@ -244,12 +245,18 @@ ComfyUI-Infinite-Canvas/
 │   └── skills.py          #   技能包扫描、解析、安装与工具白名单
 ├── routes/                # 接口层，handler 按域分文件（含 skills.py 技能接口）
 ├── scripts/               # 开发用校验脚本（不随插件发布）
-├── web/infinite_canvas.js # 前端扩展：页面右下侧悬浮入口 + iframe 弹窗
+├── web/infinite_canvas.js # 前端扩展：页面右侧悬浮入口 + iframe 弹窗
 ├── docs/images/           # README 里的截图
 ├── frontend/              # Vue 3 + Vue Flow 源码
-│   ├── src/components/    # 节点、边、工具栏、资产库、弹窗、AI 助手面板
-│   ├── src/composables/   # 图操作、画布、资产库、AI 助手（useGraph/useCanvas/useLibrary/useAgent）
-│   └── dist/              # 构建产物（ComfyUI 托管 /infinite_canvas/app）
+│   ├── src/App.vue        #   装配层：Vue Flow、provide 画布接口、画布存取
+│   ├── src/features/      #   按功能分区，一个功能的组件 / composable / 弹窗放同一目录
+│   │   ├── canvas/        #     画布：useGraph + graph/ 子模块 + node/ 节点组件
+│   │   ├── agent/         #     AI 助手面板：组件 + composable + 工具渲染
+│   │   ├── library/       #     资产库 / 提示词 / 收藏夹 / 日志
+│   │   └── workflow/      #     工作流配置与字段预览
+│   ├── src/shared/        #   跨功能共用：快捷键、媒体、主题、弹窗状态、工具函数
+│   ├── src/ui/            #   通用 UI：浮窗、快捷键面板、Toast、滑块
+│   └── dist/              #   构建产物（ComfyUI 托管 /infinite_canvas/app）
 ├── README.md
 └── LICENSE
 ```

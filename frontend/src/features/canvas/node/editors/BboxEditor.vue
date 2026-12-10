@@ -3,8 +3,11 @@
     ref="rootEl"
     class="bbox"
     tabindex="0"
+    data-own-keys
     @keydown.stop="onKeyDown"
   >
+    <!-- data-own-keys：告诉画布的删除键守卫「这里自己处理按键」。
+         少了它，守卫会在 document 捕获阶段 stopPropagation，Delete 到不了这里 -->
     <div v-if="!hideHead" class="bbox-head">
       <span class="bbox-size">{{ width }} × {{ height }}</span>
       <span class="bbox-count">{{ boxes.length }} 个框</span>

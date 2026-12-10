@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { toast } from "../../shared/useToast.js";
+import { confirm, prompt } from "../../shared/confirm.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../shared/assetDrag.js";
 import { closePreview } from "./useAssetPreview.js";
 
@@ -302,7 +303,10 @@ export async function createFolder(parentRow) {
     toast.info("先打开一个画布");
     return;
   }
-  const name = window.prompt("新建分类名称", "");
+  const name = await prompt({
+    title: "新建分类",
+    placeholder: "分类名称",
+  });
   if (!name || !name.trim()) return;
   const data = await postProperty("folder", {
     canvas: ctx.canvas,
@@ -319,7 +323,11 @@ export async function createFolder(parentRow) {
 export async function renameFolder(row) {
   // 画布 / 共享资产的根目录就是目录本身，改名会丢关联
   if (row.root) return;
-  const name = window.prompt("分类名称", row.name);
+  const name = await prompt({
+    title: "分类改名",
+    value: row.name,
+    placeholder: "分类名称",
+  });
   if (!name || !name.trim() || name.trim() === row.name) return;
   const data = await postProperty("rename", {
     canvas: row.ctx.canvas,
@@ -341,11 +349,14 @@ export async function removeFolder(row) {
   // 已删除画布留下的收藏目录（orphan 根）也允许删：那是一整块无主资产，只能整体清掉
   if (row.root && !row.orphan) return;
   const name = row.label || row.name;
-  const ok = window.confirm(
-    row.orphan
-      ? `删除「${name}」的全部收藏？这个画布已经删掉了，目录里的素材会一起删除，且无法恢复。`
-      : `删除分类「${name}」？里面的收藏素材会一起删除。`
-  );
+  const ok = await confirm({
+    title: row.orphan ? `删除「${name}」的全部收藏？` : `删除分类「${name}」？`,
+    text: row.orphan
+      ? "这个画布已经删掉了，目录里的素材会一起删除，且无法恢复。"
+      : "里面的收藏素材会一起删除，无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
   if (!ok) return;
   const data = await postProperty("remove", { canvas: row.ctx.canvas, path: row.ctx.path });
   if (!data) return;
@@ -527,7 +538,13 @@ export async function removePropertyFile(file) {
   fileMenu.value = null;
   // 格子被删掉后不会再触发 mouseleave，气泡得手动收
   closePreview();
-  if (!window.confirm(`删除「${file.filename}」？删除后无法恢复。`)) return;
+  const ok = await confirm({
+    title: `删除「${file.filename}」？`,
+    text: "删除后无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   const data = await postProperty("remove", { canvas: file.canvas, path: file.refPath });
   if (!data) return;
   closePreview();
@@ -541,7 +558,11 @@ export async function renamePropertyFile(file) {
   const dot = file.filename.lastIndexOf(".");
   const ext = dot > 0 ? file.filename.slice(dot) : "";
   const base = dot > 0 ? file.filename.slice(0, dot) : file.filename;
-  const name = window.prompt("重命名素材", base);
+  const name = await prompt({
+    title: "重命名素材",
+    value: base,
+    placeholder: "文件名",
+  });
   if (!name || !name.trim() || name.trim() === base) return;
   // 沿用原扩展名：没有扩展名会被当成未知类型，素材就从列表里消失了
   const data = await postProperty("rename", {

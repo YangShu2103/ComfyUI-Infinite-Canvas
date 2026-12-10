@@ -246,7 +246,6 @@ CALLS = [
     ("GET", "/library/prompts", None), ("GET", "/library/assets", None), ("GET", "/keymap", None),
     ("GET", "/fab-position", None), ("GET", "/agent/config", None), ("GET", "/loras", None),
     ("GET", "/node-inputs", None), ("GET", "/queue/history", None),
-    ("POST", "/settings", {"comfy_address": "http://127.0.0.1:8188"}),
     ("POST", "/keymap", {"ts": 1, "overrides": {}}),
     ("POST", "/agent/config", {"base_url": "https://x/v1", "model": "m"}),
     ("POST", "/workflows", {"name": "smoke",

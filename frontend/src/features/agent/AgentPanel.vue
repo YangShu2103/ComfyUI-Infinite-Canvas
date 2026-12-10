@@ -12,50 +12,35 @@
         <SessionMenu />
       </div>
       <div class="ap-head-actions">
-        <div v-if="messages.length" class="ap-clear-wrap">
-          <button
-            class="ap-icon"
-            :class="{ 'is-on': clearOpen }"
-            type="button"
-            title="清空消息"
-            aria-label="清空消息"
-            :aria-expanded="clearOpen"
-            @click.stop="clearOpen = !clearOpen"
-          >
-            <!-- 橡皮擦而不是垃圾桶：这里只清掉当前对话的消息，对话本身还在列表里，
-                 用垃圾桶会让人以为要点「删除这条对话」 -->
-            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-              <path
-                d="M7 21 2.7 16.7c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M22 21H7M5 11l9 9"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
-          <!-- 清空是不可撤销的，点一下先问一句；气泡挂在按钮下面，
-               不遮消息区、也不用弹整屏对话框 -->
-          <Transition name="ap-drop">
-            <div v-if="clearOpen" class="ap-clear-pop" role="dialog" aria-label="清空消息确认" @click.stop>
-              <p class="ap-clear-pop-title">清空当前对话的消息？</p>
-              <p class="ap-clear-pop-hint">对话本身会保留，清空后不能撤销</p>
-              <div class="ap-clear-pop-actions">
-                <button class="ap-clear-pop-btn" type="button" @click="clearOpen = false">取消</button>
-                <button class="ap-clear-pop-btn is-danger" type="button" @click="confirmClear">清空</button>
-              </div>
-            </div>
-          </Transition>
-        </div>
+        <button
+          v-if="messages.length"
+          class="ap-icon"
+          type="button"
+          title="清空消息"
+          aria-label="清空消息"
+          @click.stop="confirmClear"
+        >
+          <!-- 橡皮擦而不是垃圾桶：这里只清掉当前对话的消息，对话本身还在列表里，
+               用垃圾桶会让人以为要点「删除这条对话」 -->
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path
+              d="M7 21 2.7 16.7c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M22 21H7M5 11l9 9"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
         <button
           class="ap-icon"
           type="button"
@@ -167,6 +152,7 @@ import {
   setSkill,
 } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
+import { confirm } from "../../shared/confirm.js";
 import { openDialog } from "../../shared/dialogState.js";
 import { parseOps } from "./utils/legacyOps.js";
 // 工具执行（改画布 + 回传结果）和产物预览：子组件和这里共用同一套
@@ -204,19 +190,17 @@ function onMessageGrew() {
 }
 
 // ---------------------------------------------------------------- 清空消息
-// 清空不可撤销，点一下先在按钮下面弹气泡确认，不直接执行
-const clearOpen = ref(false);
-
-function confirmClear() {
-  clearOpen.value = false;
+// 清空不可撤销，点一下先问一句再执行（统一走全局确认框）
+async function confirmClear() {
+  const ok = await confirm({
+    title: "清空当前对话的消息？",
+    text: "对话本身会保留，清空后不能撤销。",
+    confirmText: "清空",
+    danger: true,
+  });
+  if (!ok) return;
   clearMessages();
   toast("已清空消息");
-}
-
-// 点面板其他地方时收起清空确认气泡；输入区自己的浮层由 InputBar 各管各的
-function onDocPointerDown(event) {
-  if (!(event.target instanceof Element)) return;
-  if (!event.target.closest(".ap-clear-wrap")) clearOpen.value = false;
 }
 
 // 输入区的拖放落点挂在整个面板上（消息区 / 输入区都算），具体逻辑在 InputBar 里
@@ -588,7 +572,6 @@ function onBodyScroll() {
 
 onMounted(() => {
   window.addEventListener("keydown", onEsc, true);
-  document.addEventListener("pointerdown", onDocPointerDown);
   // 先拉模型配置和技能列表再拉会话：switchSession 恢复会话绑定的模型 / 技能时
   // 需要知道有哪些连接、哪些技能
   loadAgentConfig().then(() => loadSkills()).then(() => loadSessions()).then(() => {
@@ -608,7 +591,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEsc, true);
-  document.removeEventListener("pointerdown", onDocPointerDown);
 });
 
 function onEsc(event) {
@@ -623,12 +605,6 @@ function onEsc(event) {
   // 都归 InputBar，这边问一句「收到什么了吗」，收到就不再往下走
   if (inputRef.value?.closePopovers()) {
     event.stopPropagation();
-    return;
-  }
-  // 清空确认气泡也先收，别一按 Esc 连面板一起关掉
-  if (clearOpen.value) {
-    event.stopPropagation();
-    clearOpen.value = false;
     return;
   }
   emit("close");
@@ -710,78 +686,6 @@ function onEsc(event) {
   color: var(--c-accent);
   background: var(--c-accent-weak);
 }
-
-/* 清空确认气泡：挂在按钮正下方、右对齐，不遮消息区也不用整屏对话框 */
-.ap-clear-wrap {
-  position: relative;
-  display: flex;
-}
-
-.ap-clear-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 6;
-  width: 188px;
-  padding: 9px 10px 8px;
-  box-sizing: border-box;
-  border: 1px solid var(--c-line-strong);
-  border-radius: 10px;
-  background: var(--c-surface-3);
-  box-shadow: 0 12px 28px var(--c-shadow);
-  /* 缩放从按钮那一角长出来 */
-  transform-origin: 100% 0;
-}
-
-.ap-clear-pop-title {
-  margin: 0;
-  color: var(--c-text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.ap-clear-pop-hint {
-  margin: 3px 0 9px;
-  color: var(--c-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.ap-clear-pop-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.ap-clear-pop-btn {
-  padding: 3px 9px;
-  border: 1px solid var(--c-line);
-  border-radius: 6px;
-  background: var(--c-surface);
-  color: var(--c-muted);
-  font-family: inherit;
-  font-size: 11.5px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.ap-clear-pop-btn:hover {
-  color: var(--c-text);
-  border-color: var(--c-line-strong);
-}
-
-.ap-clear-pop-btn.is-danger {
-  color: var(--c-danger);
-  border-color: var(--c-danger);
-}
-
-.ap-clear-pop-btn.is-danger:hover {
-  background: var(--c-danger);
-  color: var(--c-surface);
-}
-
 
 /* 思考过程：折叠区，弱化展示 */
 .ap-main {

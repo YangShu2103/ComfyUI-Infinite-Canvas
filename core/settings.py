@@ -171,7 +171,6 @@ def _clean_agent(raw):
 
 def _load_settings():
     settings = {
-        "comfy_address": "",
         "workflow_order": [],
         "fab_position": None,
         "keymap": {"ts": 0, "overrides": {}},
@@ -186,7 +185,6 @@ def _load_settings():
         except Exception:
             data = {}
         if isinstance(data, dict):
-            settings["comfy_address"] = str(data.get("comfy_address", "") or "").strip()
             order = data.get("workflow_order", [])
             if isinstance(order, list):
                 settings["workflow_order"] = [str(name) for name in order if name]
@@ -205,10 +203,8 @@ def _load_settings():
     return settings
 
 
-def _save_settings(address=None, workflow_order=None, fab_position=None, keymap=None, agent=None):
+def _save_settings(workflow_order=None, fab_position=None, keymap=None, agent=None):
     settings = _load_settings()
-    if address is not None:
-        settings["comfy_address"] = address
     if workflow_order is not None:
         settings["workflow_order"] = [str(name) for name in workflow_order if name]
     if fab_position is not None:

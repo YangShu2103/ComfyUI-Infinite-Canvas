@@ -7,7 +7,7 @@ from aiohttp import web
 from ..core.paths import API_PREFIX, _FRONTEND_DIST
 
 from .settings import (
-    get_settings, save_settings, get_fab_position, get_keymap, save_keymap,
+    get_settings, get_fab_position, get_keymap, save_keymap,
     save_fab_position,
 )
 from .agent import (
@@ -51,7 +51,6 @@ def register(app):
     app.add_routes(
         [
             web.get(f"{API_PREFIX}/settings", get_settings),
-            web.post(f"{API_PREFIX}/settings", save_settings),
             web.get(f"{API_PREFIX}/fab-position", get_fab_position),
             web.post(f"{API_PREFIX}/fab-position", save_fab_position),
             web.get(f"{API_PREFIX}/keymap", get_keymap),

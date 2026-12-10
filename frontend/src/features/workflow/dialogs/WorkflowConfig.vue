@@ -2,27 +2,6 @@
   <FloatingWindow v-if="visible" :title="title" width="92vw" height="86vh" @close="close">
     <div class="wf-config">
       <aside class="wf-left">
-        <!-- 只有本地开发调试（vite dev）才需要配置后端地址，打包上线后省略 -->
-        <section v-if="showAddress" class="wf-block">
-          <div class="wf-label">COMFYUI 后端地址</div>
-          <div class="wf-addr">
-            <input
-              v-model="address"
-              class="wf-input"
-              placeholder="留空 = 当前 ComfyUI（自身）"
-              spellcheck="false"
-              @keydown.stop
-            />
-            <button v-if="address" class="wf-addr-clear" title="清空" @click="address = ''">
-              ×
-            </button>
-          </div>
-          <button class="wf-primary" type="button" :disabled="savingAddress" @click="saveAddress">
-            保存
-          </button>
-          <div class="wf-hint">格式 host:port（留空即使用当前 ComfyUI）</div>
-        </section>
-
         <section class="wf-block wf-grow">
           <div class="wf-label">工作流列表（拖动可调整顺序）</div>
           <div class="wf-list">
@@ -155,7 +134,7 @@
 </template>
 
 <script>
-export const meta = { key: "workflow", title: "工作流配置", order: 2 };
+export const meta = { key: "workflow", title: "工作流配置", order: 3 };
 </script>
 
 <script setup>
@@ -168,6 +147,7 @@ import { closeDialog, isDialogOpen } from "../../../shared/dialogState.js";
 import { withFieldIds } from "../../../shared/useWorkflowFields.js";
 import { isTextType } from "../utils/fieldType.js";
 import { toast } from "../../../shared/useToast.js";
+import { confirm } from "../../../shared/confirm.js";
 import { autoFieldsOf } from "../utils/autoFields.js";
 
 const key = "workflow";
@@ -176,14 +156,9 @@ const visible = computed(() => isDialogOpen(key));
 
 const API = "/infinite_canvas/api";
 
-// 后端地址只在本地开发（vite dev）时可配置，打包上线按当前 ComfyUI 运行
-const showAddress = import.meta.env.DEV;
-
-const address = ref("");
 const workflows = ref([]);
 const currentName = ref("");
 const currentWorkflow = ref(null);
-const savingAddress = ref(false);
 const fileInput = ref(null);
 
 // 拖拽排序状态
@@ -263,32 +238,6 @@ async function request(path, options) {
   }
   if (data === null) throw new Error("接口无响应，请在 ComfyUI 中打开本页面");
   return data;
-}
-
-async function loadSettings() {
-  try {
-    const data = await request("/settings");
-    address.value = data.comfy_address || "";
-  } catch (err) {
-    toast.error(err.message);
-  }
-}
-
-async function saveAddress() {
-  savingAddress.value = true;
-  try {
-    const data = await request("/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ comfy_address: address.value.trim() }),
-    });
-    address.value = data.comfy_address || "";
-    toast("地址已保存");
-  } catch (err) {
-    toast.error(err.message);
-  } finally {
-    savingAddress.value = false;
-  }
 }
 
 // notifyChange：列表真的变了（上传 / 删除 / 排序回滚）才通知画布。
@@ -584,7 +533,13 @@ async function onFiles(event) {
 
 async function removeWorkflow() {
   if (!currentName.value) return;
-  if (!window.confirm(`删除工作流「${currentName.value}」？`)) return;
+  const ok = await confirm({
+    title: `删除工作流「${currentName.value}」？`,
+    text: "工作流文件和字段配置会一起删掉，无法恢复。",
+    confirmText: "删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await request(`/workflows/${encodeURIComponent(currentName.value)}`, { method: "DELETE" });
     currentName.value = "";
@@ -861,7 +816,6 @@ watch(
       for (const key of Object.keys(runStates)) delete runStates[key];
       return;
     }
-    if (showAddress) loadSettings();
     loadWorkflows();
   },
   { immediate: true }
@@ -927,73 +881,6 @@ function close() {
   font-size: 10px;
   letter-spacing: 0.08em;
   color: var(--c-muted);
-}
-
-.wf-addr {
-  position: relative;
-}
-
-.wf-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 28px 0 10px;
-  border: 1px solid var(--c-line);
-  border-radius: 8px;
-  background: var(--c-surface-2);
-  color: var(--c-text);
-  font-size: 12px;
-  outline: none;
-}
-
-.wf-input::placeholder {
-  color: var(--c-muted-2);
-}
-
-.wf-input:focus {
-  border-color: var(--c-border-strong);
-}
-
-.wf-addr-clear {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--c-muted);
-  font-size: 12px;
-  line-height: 1;
-}
-
-.wf-addr-clear:hover {
-  background: var(--c-hover);
-  color: var(--c-text);
-}
-
-.wf-primary {
-  height: 34px;
-  border: 1px solid var(--c-border-strong);
-  border-radius: 8px;
-  background: var(--c-surface-3);
-  color: var(--c-text);
-  font-size: 12px;
-}
-
-.wf-primary:hover {
-  border-color: var(--c-accent);
-}
-
-.wf-primary:disabled {
-  opacity: 0.6;
-}
-
-.wf-hint {
-  font-size: 11px;
-  color: var(--c-muted);
-  line-height: 1.5;
 }
 
 .wf-list {
@@ -1231,20 +1118,20 @@ function close() {
   gap: 6px;
 }
 
+/* 和「保存配置」对称：保存用强调色，删除用危险色，别等悬停才变红 */
 .wf-danger {
   height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--c-danger-line);
   border-radius: 7px;
   background: transparent;
-  color: var(--c-muted);
+  color: var(--c-danger);
   font-size: 11px;
 }
 
 .wf-danger:hover {
-  border-color: var(--c-danger-line);
+  border-color: var(--c-danger);
   background: var(--c-danger-soft);
-  color: var(--c-danger);
 }
 
 .wf-save {

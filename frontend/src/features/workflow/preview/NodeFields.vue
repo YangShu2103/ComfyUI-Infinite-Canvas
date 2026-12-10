@@ -76,9 +76,18 @@
                   class="nf-remove"
                   type="button"
                   title="删除这个选项"
+                  aria-label="删除这个选项"
                   @click="removeOption(entry, i)"
                 >
-                  ×
+                  <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+                    <path
+                      d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                    />
+                  </svg>
                 </button>
               </div>
               <button class="nf-add" type="button" @click="addOption(entry)">
@@ -588,8 +597,10 @@ function close() {
   border-radius: 7px;
   background: var(--c-surface-2);
   color: var(--c-muted);
-  font-size: 14px;
-  line-height: 1;
+}
+
+.nf-remove svg {
+  display: block;
 }
 
 .nf-remove:hover {

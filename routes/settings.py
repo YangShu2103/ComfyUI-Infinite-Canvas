@@ -1,29 +1,11 @@
-"""设置类接口：ComfyUI 地址、悬浮球位置、快捷键。（AI 助手接口见 agent.py）"""
+"""设置类接口：悬浮球位置、快捷键。（AI 助手接口见 agent.py）"""
 
-import re
 from aiohttp import web
 from ..core.settings import _load_settings, _save_settings
 
 
 async def get_settings(request):
     return web.json_response(_load_settings())
-
-
-async def save_settings(request):
-    try:
-        payload = await request.json()
-    except Exception:
-        return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
-    address = str(payload.get("comfy_address", "") or "").strip()
-    # 允许留空表示"当前 ComfyUI 自身"
-    if address and not re.match(r"^https?://[^\s]+$", address):
-        if not re.match(r"^[^\s/:]+:\d+$", address):
-            return web.json_response(
-                {"error": "地址格式应为 host:port 或 http(s)://host:port"},
-                status=400,
-            )
-        address = f"http://{address}"
-    return web.json_response(_save_settings(address))
 
 
 async def get_fab_position(request):

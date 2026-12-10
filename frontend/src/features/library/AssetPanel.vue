@@ -152,8 +152,23 @@
           <span v-if="file.category === 'video'" class="asset-badge">▶</span>
           <span v-else-if="file.category === 'audio'" class="asset-badge is-audio">♪</span>
           <span class="asset-name">{{ file.filename }}</span>
-          <button class="asset-del" type="button" title="删除" @click.stop="removePropertyFile(file)">
-            ×
+          <button
+            class="asset-del"
+            type="button"
+            title="删除"
+            aria-label="删除这个素材"
+            @click.stop="removePropertyFile(file)"
+          >
+            <!-- 用 svg 而不是「×」字符：字符自带基线偏移，在圆形钮里对不中 -->
+            <svg viewBox="0 0 12 12" width="9" height="9" aria-hidden="true">
+              <path
+                d="M3.2 3.2 8.8 8.8M8.8 3.2 3.2 8.8"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
           </button>
         </div>
         <p v-if="!propAssets.length" class="lib-empty">
@@ -792,9 +807,11 @@ watch([kind, category], () => reloadAssets());
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.62);
   color: #f4f4f8;
-  font-size: 12px;
-  line-height: 1;
   cursor: pointer;
+}
+
+.asset-del svg {
+  display: block;
 }
 
 .asset-cell:hover .asset-del {
