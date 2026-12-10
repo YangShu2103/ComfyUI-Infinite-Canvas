@@ -77,185 +77,47 @@
       <span class="tl-size">{{ tl.width }} × {{ tl.height }} · {{ fps }}fps</span>
     </div>
 
-    <!-- 素材暂存池 -->
-    <div class="tl-bin nodrag">
-      <div class="tl-bin-scroll">
-        <div
-          v-for="item in binItems"
-          :key="item.id"
-          class="tl-bin-item"
-          :class="{ 'is-input': !isOwnBin(item) }"
-          :title="`${item.name}（拖到轨道，或双击加到播放头）`"
-          @pointerdown="startBinDrag(item, $event)"
-          @dblclick="addAtPlayhead(item)"
-          @mouseenter="openBinPreview($event, item)"
-          @mouseleave="closeBinPreview"
-        >
-          <img
-            v-if="binImage(item)"
-            :src="binImage(item)"
-            alt=""
-            draggable="false"
-            loading="lazy"
-            decoding="async"
-            @error="onThumbError(item)"
-          />
-          <!-- 上传中 / 音频等还没有可用封面时给文字占位，避免 <img> 闪出裂图图标 -->
-          <span v-else class="tl-bin-audio">
-            {{ item.pending ? "上传中" : item.kind === "video" ? "视频" : item.kind === "audio" ? "音频" : "素材" }}
-          </span>
-          <span class="tl-bin-kind">{{ kindLabel(item.kind) }}</span>
-          <span v-if="item.pending" class="tl-bin-dur">上传中…</span>
-          <span v-else-if="metaOf(item)?.duration" class="tl-bin-dur">
-            {{ formatTimecode(metaOf(item).duration, fps) }}
-          </span>
-          <!-- 自身素材右上角可删；上游连进来的只读，左上角标一个小圆点 -->
-          <button
-            v-if="isOwnBin(item)"
-            class="tl-bin-delete"
-            type="button"
-            title="从暂存区删除"
-            @pointerdown.stop
-            @mousedown.stop
-            @click.stop="removeBinItem(item)"
-          >
-            <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
-              <path
-                d="M6 6l12 12M18 6L6 18"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-              />
-            </svg>
-          </button>
-          <span v-else class="tl-bin-flag" title="上游素材" />
-        </div>
-        <button class="tl-bin-add" type="button" title="上传图片 / 视频 / 音频" @click="pickFiles">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          </svg>
-        </button>
-        <span v-if="!binItems.length" class="tl-bin-empty">上游素材会自动出现在这里，也可以直接拖文件进来</span>
-      </div>
-      <input ref="fileEl" type="file" accept="image/*,video/*,audio/*" multiple hidden @change="onFilesPicked" />
-    </div>
+    <!-- 素材暂存池 + 拖拽影子 + 素材气泡预览 -->
+    <TimelineBin
+      :items="binItems"
+      :fps="fps"
+      :is-own="isOwnBin"
+      :thumb-of="binImage"
+      :label-of="kindLabel"
+      :duration-of="itemDuration"
+      @add="addAtPlayhead"
+      @remove="removeBinItem"
+      @files="onFilesPicked"
+      @drag-start="onBinDragStart"
+      @drag-move="updateDropHints"
+      @drag-end="onBinDragEnd"
+    />
 
-    <!-- 时间线 -->
-    <div class="tl-timeline nodrag">
-      <div class="tl-labels">
-        <div class="tl-label-spacer" />
-        <div
-          v-for="track in tl.tracks"
-          :key="track.id"
-          class="tl-label"
-          :class="`is-${track.kind}`"
-          :style="{ height: `${trackHeight(track)}px` }"
-        >
-          <span class="tl-label-id">{{ track.id.toUpperCase() }}</span>
-          <!-- 视频轨：禁用后这条轨不参与预览与导出；音频轨：静音后不出声 -->
-          <button
-            class="tl-track-toggle"
-            :class="{ 'is-off': trackOff(track) }"
-            type="button"
-            :title="trackToggleTip(track)"
-            @pointerdown.stop
-            @click.stop="toggleTrack(track)"
-          >
-            <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
-              <template v-if="track.kind === 'audio'">
-                <path d="M4 9.5v5h3l4 3.2V6.3L7 9.5H4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-                <path v-if="!track.muted" d="M15 9a4 4 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                <path v-else d="M15.5 9.5l4 5M19.5 9.5l-4 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-              </template>
-              <template v-else>
-                <path d="M3 7.5h10.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-                <path d="M15.5 10.5l5-2.8v8.6l-5-2.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-                <path v-if="track.disabled" d="M3 20L20 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-              </template>
-            </svg>
-          </button>
-          <span class="tl-track-resize" @pointerdown.stop.prevent="startTrackResize(track, $event)" />
-        </div>
-      </div>
-      <div ref="scrollEl" class="tl-scroll" @wheel.prevent="onWheel">
-        <div class="tl-content" :style="{ width: `${contentWidth}px` }">
-          <div class="tl-ruler" @pointerdown.prevent="startScrub">
-            <span
-              v-for="tick in ticks"
-              :key="tick.s"
-              class="tl-tick"
-              :style="{ left: `${tick.x}px` }"
-            >
-              <span class="tl-tick-label">{{ tick.label }}</span>
-            </span>
-            <span class="tl-head-cap" :style="{ left: `${playhead * pps}px` }" />
-          </div>
-          <div class="tl-tracks">
-            <div
-              v-for="track in tl.tracks"
-              :key="track.id"
-              class="tl-track"
-              :class="`is-${track.kind}`"
-              :data-track-id="track.id"
-              :style="{ height: `${trackHeight(track)}px` }"
-              @pointerdown.self="onTrackBlankDown(track, $event)"
-            >
-              <!-- 拖拽时的落点预览：告诉用户会放在哪条轨道、占多长 -->
-              <div
-                v-for="hint in dropHints.filter((entry) => entry.trackId === track.id)"
-                :key="`hint-${hint.trackId}`"
-                class="tl-drop"
-                :style="{ left: `${hint.start * pps}px`, width: `${Math.max(8, hint.length * pps)}px` }"
-              >
-                <span v-if="hint.length * pps > 46" class="tl-drop-label">
-                  {{ formatTimecode(hint.length, fps) }}
-                </span>
-              </div>
-              <div
-                v-for="clip in track.clips"
-                :key="clip.id"
-                class="tl-clip"
-                :class="{
-                  'is-selected': clip.id === selectedClipId,
-                  'is-audio': track.kind === 'audio',
-                  'is-track-off': trackOff(track),
-                }"
-                :style="clipStyle(clip)"
-                @pointerdown.stop="startClipDrag(clip, track, 'move', $event)"
-              >
-                <img
-                  v-if="track.kind === 'video'"
-                  class="tl-clip-thumb"
-                  :src="clipThumb(clip)"
-                  alt=""
-                  draggable="false"
-                  @error="onThumbError(clipItem(clip))"
-                />
-                <span class="tl-clip-name">{{ clipName(clip) }}</span>
-                <button
-                  v-if="clip.pairId"
-                  class="tl-clip-link"
-                  :class="{ 'is-off': !clip.linked }"
-                  type="button"
-                  :title="clip.linked ? '解锁同步：视频与音频分开移动 / 删除' : '重新上锁：按当前相对位置一起移动'"
-                  @pointerdown.stop
-                  @click.stop="toggleLink(clip)"
-                >
-                  <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
-                    <path v-if="clip.linked" d="M9 15l6-6M8 7l1.5-1.5a4 4 0 0 1 5.7 5.7L14 12.5M10 11.5L8.5 13a4 4 0 0 0 5.7 5.7L16 17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                    <path v-else d="M9 15l6-6M8 7l1.5-1.5a4 4 0 0 1 5.7 5.7L14 12.5M10 11.5L8.5 13a4 4 0 0 0 5.7 5.7L16 17M4 20L20 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                  </svg>
-                </button>
-                <span class="tl-trim is-left" @pointerdown.stop="startClipDrag(clip, track, 'trim-l', $event)" />
-                <span class="tl-trim is-right" @pointerdown.stop="startClipDrag(clip, track, 'trim-r', $event)" />
-              </div>
-            </div>
-            <span class="tl-playhead" :style="{ left: `${playhead * pps}px` }" />
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- 时间线：轨道名 + 刻度尺 + 轨道 + 片段 -->
+    <TimelineTracks
+      ref="tracksRef"
+      :tracks="tl.tracks"
+      :playhead="playhead"
+      :pps="pps"
+      :content-width="contentWidth"
+      :ticks="ticks"
+      :drop-hints="dropHints"
+      :selected-clip-id="selectedClipId"
+      :fps="fps"
+      :track-height="trackHeight"
+      :track-off="trackOff"
+      :track-toggle-tip="trackToggleTip"
+      :clip-style="clipStyle"
+      :clip-name="clipName"
+      :clip-thumb="clipThumb"
+      @toggle-track="toggleTrack"
+      @track-resize="startTrackResize"
+      @wheel="onWheel"
+      @scrub="startScrub"
+      @blank-down="onTrackBlankDown"
+      @clip-drag="startClipDrag"
+      @toggle-link="toggleLink"
+    />
 
     <!-- 底部操作条：导出按钮在右下角，样式与普通节点的「运行」一致 -->
     <div class="tl-footer">
@@ -293,52 +155,6 @@
         {{ exportState.status === "running" ? "取消" : "导出" }}
       </button>
     </div>
-
-    <!-- 拖拽影子 -->
-    <Teleport to="body">
-      <div
-        v-if="ghost"
-        class="tl-ghost"
-        :style="{ left: `${ghost.x}px`, top: `${ghost.y}px` }"
-      >
-        <img v-if="binImage(ghost.item)" :src="binImage(ghost.item)" alt="" />
-        <span v-else>{{ ghost.item.kind === "audio" ? "音频" : ghost.item.kind === "video" ? "视频" : "素材" }}</span>
-      </div>
-    </Teleport>
-
-    <!-- 素材气泡预览：和节点上的素材气泡一致，悬停素材池时出现在旁边 -->
-    <Teleport to="body">
-      <div
-        v-if="binPreview"
-        class="tl-bubble"
-        :style="{
-          left: `${binPreview.x}px`,
-          top: `${binPreview.y}px`,
-          width: binPreview.ready ? `${binPreview.width}px` : 'auto',
-          height: binPreview.ready ? `${binPreview.height}px` : 'auto',
-          visibility: binPreview.ready ? 'visible' : 'hidden',
-        }"
-      >
-        <video
-          v-if="binPreview.kind === 'video'"
-          :src="binPreview.src"
-          :poster="binPreview.poster"
-          autoplay
-          muted
-          loop
-          playsinline
-          @loadedmetadata="fitBinPreview"
-        />
-        <img
-          v-else
-          :src="binPreview.src"
-          alt=""
-          @load="fitBinPreview"
-          @error="closeBinPreview"
-        />
-        <span v-if="binPreview.name" class="tl-bubble-name">{{ binPreview.name }}</span>
-      </div>
-    </Teleport>
 
     <!-- 全屏预览：挂到 body，避免被画布缩放裁切；原生全屏不可用时退化成铺满窗口的浮层 -->
     <Teleport to="body">
@@ -389,6 +205,11 @@ import {
 } from "../../utils/timeline.js";
 import { keyOf } from "../../../../shared/utils/keys.js";
 import { matchShortcut } from "../../../../shared/keyboard/keymap.js";
+import { useMediaMeta } from "./timeline/useMediaMeta.js";
+import { usePlayback } from "./timeline/usePlayback.js";
+import { useTimelineExport } from "./timeline/useTimelineExport.js";
+import TimelineBin from "./timeline/TimelineBin.vue";
+import TimelineTracks from "./timeline/TimelineTracks.vue";
 
 const props = defineProps({
   nodeId: { type: String, required: true },
@@ -400,15 +221,10 @@ const props = defineProps({
 const graph = inject("canvasGraph");
 
 const editorEl = ref(null);
-const scrollEl = ref(null);
+const tracksRef = ref(null);
 const previewEl = ref(null);
-const fileEl = ref(null);
 const fsEl = ref(null);
 const fsCanvasEl = ref(null);
-
-// 导出任务按节点 id 记住：节点被画布裁掉（缩小 / 移出视野）再回来时继续轮询，
-// 不会因为组件卸载而丢掉正在跑的任务
-const exportSessions = new Map();
 
 const tl = computed(() => props.data.timeline);
 
@@ -498,8 +314,10 @@ const pps = computed(() => PPS_BASE * zoom.value);
 const playhead = ref(0);
 const selectedClipId = ref("");
 const playing = ref(false);
-const ghost = ref(null);
 const dropHints = ref([]);
+
+// 横向滚动容器在 TimelineTracks 里，缩放 / 滚轮换算直接操作它
+const scrollEl = computed(() => tracksRef.value?.getScrollEl() || null);
 
 const binItems = computed(() => {
   const seen = new Set();
@@ -520,13 +338,22 @@ function isOwnBin(item) {
   return ownBinIds.value.has(item.id);
 }
 
+function itemById(mediaId) {
+  return binItems.value.find((item) => item.id === mediaId) || null;
+}
+
+const { metaOf, ensureMeta, hasVideoClip } = useMediaMeta({ tl, itemById });
+
+function clipItem(clip) {
+  return itemById(clip.mediaId);
+}
+
 // 从暂存区删掉自身素材；时间线上用到它的片段一起清掉，否则会留下没画面的空片段
 function removeBinItem(item) {
   const media = props.data.media || [];
   const at = media.findIndex((entry) => entry.id === item.id);
   if (at < 0) return;
   graph?.captureUndo?.(true);
-  closeBinPreview();
   props.data.media = media.filter((_, i) => i !== at);
   for (const track of tl.value.tracks) {
     const rest = track.clips.filter((clip) => clip.mediaId !== item.id);
@@ -551,6 +378,8 @@ const totalDuration = computed(() => {
 });
 
 const availableWidth = ref(0);
+// 时间线滚动区的可视宽度：内容宽度按它铺满，素材更长时再延长
+let widthObserver = null;
 
 // 时间轴始终铺满可视宽度：内容宽度直接等于可视宽度，不会在右侧留出空白断口；
 // 素材更长时按实际时长延长，出现横向滚动
@@ -619,158 +448,9 @@ function onWheel(event) {
   scrollEl.value.scrollLeft += event.deltaY || event.deltaX;
 }
 
-// ---------------------------------------------------------------- 素材元数据
-const mediaMeta = computed(() => tl.value.mediaMeta || {});
-const probing = new Map();
-
-function metaOf(item) {
-  return item ? mediaMeta.value[item.id] : null;
-}
-
-function finiteDuration(value) {
-  const seconds = Number(value);
-  return Number.isFinite(seconds) && seconds > 0 && seconds < 86400 ? seconds : 0;
-}
-
-function detectAudio(el) {
-  if (typeof el.mozHasAudio === "boolean") return el.mozHasAudio;
-  if (el.audioTracks && typeof el.audioTracks.length === "number") return el.audioTracks.length > 0;
-  if (typeof el.webkitAudioDecodedByteCount === "number" && el.webkitAudioDecodedByteCount > 0) return true;
-  // Chrome 在元数据阶段读不到音轨信息（解码前字节数为 0），先按有声音处理，
-  // 保证带音轨的视频拖上时间线时一定自动分出音频轨；导出阶段再由后端精确探测
-  return true;
-}
-
-// 帧率没法从元数据里直接读：播放几帧，用相邻帧 mediaTime 的差值估帧率，
-// 23.976 / 29.97 / 59.94 会取整成 24 / 30 / 60；估不出来返回 0（回退 30）
-function detectFps(el) {
-  return new Promise((resolve) => {
-    if (typeof el.requestVideoFrameCallback !== "function") {
-      resolve(0);
-      return;
-    }
-    const times = [];
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      el.pause?.();
-      const deltas = [];
-      for (let i = 1; i < times.length; i += 1) {
-        const delta = times[i] - times[i - 1];
-        if (delta > 0.001 && delta < 1) deltas.push(delta);
-      }
-      if (deltas.length < 2) {
-        resolve(0);
-        return;
-      }
-      deltas.sort((a, b) => a - b);
-      const median = deltas[Math.floor(deltas.length / 2)];
-      const raw = 1 / median;
-      resolve(raw >= 5 && raw <= 120 ? Math.round(raw) : 0);
-    };
-    const onFrame = (now, meta) => {
-      times.push(meta.mediaTime);
-      if (times.length < 5) el.requestVideoFrameCallback(onFrame);
-      else finish();
-    };
-    el.muted = true;
-    const started = el.play();
-    if (started?.then) started.then(() => el.requestVideoFrameCallback(onFrame)).catch(finish);
-    else finish();
-    // 网络慢 / 播放被拦截：最多等 1.5 秒，估不出来就用默认 30
-    setTimeout(finish, 1500);
-  });
-}
-
-function ensureMeta(item) {
-  const cached = mediaMeta.value[item.id];
-  if (cached) return Promise.resolve(cached);
-  if (probing.has(item.id)) return probing.get(item.id);
-
-  const task = new Promise((resolve) => {
-    if (item.kind === "image") {
-      const image = new Image();
-      image.onload = () =>
-        resolve({ duration: 0, width: image.naturalWidth, height: image.naturalHeight, hasAudio: false });
-      image.onerror = () => resolve({ duration: 0, width: 0, height: 0, hasAudio: false });
-      image.src = item.url || item.thumbUrl;
-      return;
-    }
-    if (item.kind === "video") {
-      // 只有时间线里还没有视频时才需要探测帧率，后续素材直接复用项目帧率
-      const wantFps = !tl.value.tracks.some((track) =>
-        track.clips.some((clip) => clipItem(clip)?.kind === "video")
-      );
-      const el = document.createElement("video");
-      el.preload = "metadata";
-      el.muted = true;
-      el.playsInline = true;
-      // 帧率探测要靠 requestVideoFrameCallback 拿到“已上屏”的帧，
-      // 元素必须挂在 DOM 上，所以放一个 2px、透明的探针在视口外
-      el.style.cssText =
-        "position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0.01;pointer-events:none";
-      if (wantFps) document.body.appendChild(el);
-      let settled = false;
-      const finish = (probedFps = 0) => {
-        if (settled) return;
-        settled = true;
-        const meta = {
-          duration: finiteDuration(el.duration),
-          width: el.videoWidth,
-          height: el.videoHeight,
-          hasAudio: detectAudio(el),
-          fps: probedFps,
-        };
-        el.pause?.();
-        el.remove();
-        resolve(meta);
-      };
-      el.addEventListener(
-        "loadedmetadata",
-        () => {
-          if (!wantFps) {
-            finish(0);
-            return;
-          }
-          detectFps(el).then(finish, () => finish(0));
-        },
-        { once: true }
-      );
-      el.addEventListener("error", () => finish(0), { once: true });
-      setTimeout(() => finish(0), 8000);
-      el.src = item.url;
-      return;
-    }
-    const el = document.createElement("audio");
-    el.preload = "metadata";
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve({ duration: finiteDuration(el.duration), width: 0, height: 0, hasAudio: true });
-    };
-    el.addEventListener("loadedmetadata", done, { once: true });
-    el.addEventListener("error", done, { once: true });
-    setTimeout(done, 8000);
-    el.src = item.url;
-  }).then((meta) => {
-    mediaMeta.value[item.id] = meta;
-    probing.delete(item.id);
-    return meta;
-  });
-
-  probing.set(item.id, task);
-  return task;
-}
-
 // ---------------------------------------------------------------- 片段数据
-function itemById(mediaId) {
-  return binItems.value.find((item) => item.id === mediaId) || null;
-}
-
-function clipItem(clip) {
-  return itemById(clip.mediaId);
+function itemDuration(item) {
+  return metaOf(item)?.duration || 0;
 }
 
 // 素材从上游连进来时不会经过拖拽落点，这里补上帧率探测：
@@ -778,10 +458,6 @@ function clipItem(clip) {
 watch(
   binItems,
   (items) => {
-    const hasVideoClip = () =>
-      tl.value.tracks.some((track) =>
-        track.clips.some((clip) => clipItem(clip)?.kind === "video")
-      );
     if (hasVideoClip()) return;
     const video = items.find((item) => item.kind === "video");
     if (!video) return;
@@ -812,65 +488,6 @@ function binImage(item) {
   return item.url || "";
 }
 
-// ---------------------------------------------------------------- 素材预览气泡
-const PREVIEW_MAX_W = 360;
-const PREVIEW_MAX_H = 520;
-const binPreview = ref(null);
-let binPreviewTimer = 0;
-
-function openBinPreview(event, item) {
-  clearTimeout(binPreviewTimer);
-  if (!item || item.kind === "audio") return;
-  // 视频直接用原片地址，气泡里静音自动播放；图片用缩略图
-  const src = item.kind === "video" ? item.url || "" : binImage(item);
-  if (!src) return;
-  const rect = event.currentTarget.getBoundingClientRect();
-  binPreviewTimer = setTimeout(() => {
-    binPreview.value = {
-      kind: item.kind,
-      src,
-      poster: item.thumbUrl || "",
-      name: item.name || "",
-      x: 0,
-      y: 0,
-      width: PREVIEW_MAX_W,
-      height: PREVIEW_MAX_W,
-      ready: false,
-      anchor: { left: rect.left, right: rect.right, top: rect.top, height: rect.height },
-    };
-  }, 220);
-}
-
-// 媒体就绪后按真实宽高比定气泡尺寸：最长边 360、最高 520
-function fitBinPreview(event) {
-  const card = binPreview.value;
-  const el = event.currentTarget;
-  if (!card || !el) return;
-  const width = el.videoWidth || el.naturalWidth || 0;
-  const height = el.videoHeight || el.naturalHeight || 0;
-  if (!width || !height) return;
-  const scale = Math.min(1, PREVIEW_MAX_W / width, PREVIEW_MAX_H / height);
-  placeBinPreview(Math.round(width * scale), Math.round(height * scale));
-}
-
-// 优先放右侧，放不下翻到左侧，再夹在视口内；高度按素材比例，上限 520
-function placeBinPreview(width, height) {
-  const anchor = binPreview.value?.anchor;
-  if (!anchor) return;
-  const gap = 12;
-  const maxTop = window.innerHeight - height - 8;
-  let x = anchor.right + gap;
-  if (x + width > window.innerWidth - 8) x = anchor.left - width - gap;
-  x = Math.max(8, Math.min(x, window.innerWidth - width - 8));
-  const y = Math.max(8, Math.min(anchor.top + anchor.height / 2 - height / 2, maxTop));
-  binPreview.value = { ...binPreview.value, x, y, width, height, ready: true };
-}
-
-function closeBinPreview() {
-  clearTimeout(binPreviewTimer);
-  binPreview.value = null;
-}
-
 function clipThumb(clip) {
   return binThumb(clipItem(clip));
 }
@@ -879,10 +496,6 @@ function kindLabel(kind) {
   if (kind === "video") return "视频";
   if (kind === "audio") return "音频";
   return "图片";
-}
-
-function onThumbError() {
-  // 缩略图失败时保留底色，不影响拖拽
 }
 
 function trackOf(clip) {
@@ -1170,41 +783,11 @@ function mediaOfKind(item) {
 }
 
 // 从外部拖入 / 点加号上传，走节点已有的上传队列，素材会进入 data.media
-function pickFiles() {
-  fileEl.value?.click();
-}
-
-function onFilesPicked(event) {
-  const files = Array.from(event.target.files || []);
-  event.target.value = "";
+function onFilesPicked(files) {
   if (files.length) graph?.appendMedia?.(props.nodeId, files);
 }
 
 // ---------------------------------------------------------------- 素材池拖拽
-function startBinDrag(item, event) {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  suppressCanvasClick();
-  closeBinPreview();
-  // 先把元数据探出来，拖拽时的落点预览才能显示真实时长
-  ensureMeta(item).catch(() => {});
-  ghost.value = { item, x: event.clientX, y: event.clientY };
-  const move = (moveEvent) => {
-    ghost.value = { item, x: moveEvent.clientX, y: moveEvent.clientY };
-    updateDropHints(item, moveEvent);
-  };
-  const up = (upEvent) => {
-    window.removeEventListener("pointermove", move);
-    ghost.value = null;
-    dropHints.value = [];
-    const point = dropPointAt(upEvent.clientX, upEvent.clientY);
-    if (!point) return;
-    dropItem(item, point.track.id, point.time);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up, { once: true });
-}
-
 // 指针落点：优先命中轨道行；拖到轨道左侧（标签区 / 轨道起点之前的留白）时，
 // 按纵向位置找到对应轨道，并把时间归到 0，避免想放在开头却丢失落点
 function dropPointAt(clientX, clientY) {
@@ -1232,8 +815,7 @@ function dropPointAt(clientX, clientY) {
 
 function hintLength(item) {
   if (item.kind === "image") return IMAGE_CLIP_LENGTH;
-  const meta = mediaMeta.value[item.id];
-  return meta?.duration || IMAGE_CLIP_LENGTH;
+  return itemDuration(item) || IMAGE_CLIP_LENGTH;
 }
 
 // 拖拽时的落点预览：目标轨道显示将要放置的区间，视频还会在配对音频轨显示
@@ -1255,6 +837,19 @@ function updateDropHints(item, event) {
     }
   }
   dropHints.value = hints;
+}
+
+// 拖起素材：先探元数据（落点预览要显示真实时长），并拦掉松手时派给画布的 click
+function onBinDragStart(item) {
+  suppressCanvasClick();
+  ensureMeta(item).catch(() => {});
+}
+
+function onBinDragEnd(item, event) {
+  dropHints.value = [];
+  const point = dropPointAt(event.clientX, event.clientY);
+  if (!point) return;
+  dropItem(item, point.track.id, point.time);
 }
 
 // ---------------------------------------------------------------- 片段拖动 / 裁剪
@@ -1399,8 +994,7 @@ function clipSourceLimit(clip) {
   const item = clipItem(clip);
   if (!item) return 0;
   if (item.kind === "image") return IMAGE_MAX_LENGTH;
-  const meta = mediaMeta.value[item.id];
-  return meta?.duration || 0;
+  return itemDuration(item);
 }
 
 function nextClipStart(track, ignoreIds, afterStart) {
@@ -1625,622 +1219,42 @@ function onTrackBlankDown(track, event) {
   setPlayheadTime(snapPlayhead(timeFromClientX(event.currentTarget, event.clientX)));
 }
 
-// ---------------------------------------------------------------- 预览
-const videoEls = new Map();
-const imageEls = new Map();
-let drawRaf = 0;
-let widthObserver = null;
-
-function topVideoClipAt(time) {
-  for (const track of tl.value.tracks) {
-    if (track.kind !== "video" || track.disabled) continue;
-    for (const clip of track.clips) {
-      if (time >= clip.start && time < clip.start + clipLength(clip)) return clip;
-    }
-  }
-  return null;
-}
-
-function imageFor(item) {
-  let image = imageEls.get(item.id);
-  if (!image) {
-    image = new Image();
-    image.onload = scheduleDraw;
-    image.src = item.url || item.thumbUrl;
-    imageEls.set(item.id, image);
-  }
-  return image;
-}
-
-function videoFor(item) {
-  let el = videoEls.get(item.id);
-  if (!el) {
-    el = document.createElement("video");
-    el.preload = "auto";
-    el.muted = true;
-    el.playsInline = true;
-    el.src = item.url;
-    el.addEventListener("seeked", scheduleDraw);
-    el.addEventListener("loadeddata", scheduleDraw);
-    videoEls.set(item.id, el);
-  }
-  return el;
-}
-
-function drawContain(ctx, source, width, height, cw, ch) {
-  if (!width || !height) return;
-  const scale = Math.min(cw / width, ch / height);
-  const w = width * scale;
-  const h = height * scale;
-  ctx.drawImage(source, (cw - w) / 2, (ch - h) / 2, w, h);
-}
-
-// 同一个时间点可以画到节点上方的小预览，也可以画到全屏浮层的大预览
-function drawInto(canvas, time) {
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  const clip = topVideoClipAt(time);
-  const item = clip ? clipItem(clip) : null;
-  let source = null;
-  let sourceW = 0;
-  let sourceH = 0;
-
-  if (item?.kind === "video") {
-    const el = videoFor(item);
-    // seek 过程中 readyState 会掉回 1、画面还不可用：这时先保留上一帧，
-    // 等 seeked 再重画。否则快速换帧 / 拖播放头时画布会闪一下黑
-    if (el.seeking || el.readyState < 2 || !el.videoWidth) return;
-    source = el;
-    sourceW = el.videoWidth;
-    sourceH = el.videoHeight;
-  } else if (item) {
-    const image = imageFor(item);
-    if (!image.complete || !image.naturalWidth) return;
-    source = image;
-    sourceW = image.naturalWidth;
-    sourceH = image.naturalHeight;
-  }
-
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (source) drawContain(ctx, source, sourceW, sourceH, canvas.width, canvas.height);
-}
-
-function draw(time) {
-  drawInto(previewEl.value, time);
-  if (fullscreen.value) drawInto(fsCanvasEl.value, time);
-}
-
-function scheduleDraw() {
-  if (drawRaf) return;
-  drawRaf = requestAnimationFrame(() => {
-    drawRaf = 0;
-    draw(playhead.value);
-  });
-}
-
-// ---------------------------------------------------------------- 媒体同步
-// 播放时以 performance.now 为主时钟，媒体元素只做小幅速率纠偏（视频静音、音频保持音调），
-// 漂移超过阈值才 seek，避免频繁跳帧和咔哒声
-const AUDIO_LEAD = 0.12;
-// 音频元素按片段缓存：同一素材在时间线上出现多次时，各段独立走时间
-const audioEls = new Map();
-
-function seekTo(el, time) {
-  try {
-    el.currentTime = Math.max(0, time);
-  } catch {
-    // 元数据还没就绪，下一帧再试
-  }
-}
-
-// drift = 实际位置 − 目标位置：超前就放慢，落后就加快
-function correctRate(el, drift) {
-  if (Math.abs(drift) < 0.04) {
-    if (el.playbackRate !== 1) el.playbackRate = 1;
-    return;
-  }
-  const rate = Math.min(1.08, Math.max(0.92, 1 - drift * 0.4));
-  if (Math.abs(el.playbackRate - rate) > 0.005) el.playbackRate = rate;
-}
-
-// 视频：只同步当前时间点附近的素材，避免所有素材同时解码
-function syncVideo(time) {
-  const active = new Map();
-  for (const track of tl.value.tracks) {
-    if (track.kind !== "video" || track.disabled) continue;
-    for (const clip of track.clips) {
-      if (time >= clip.start && time < clip.start + clipLength(clip)) {
-        active.set(clip.mediaId, clip);
-      }
-    }
-  }
-  for (const [id, el] of videoEls) {
-    const clip = active.get(id);
-    if (!clip) {
-      if (!el.paused) el.pause();
-      continue;
-    }
-    const target = clip.in + (time - clip.start);
-    if (!playing.value) {
-      el.playbackRate = 1;
-      if (Math.abs(el.currentTime - target) > 0.02) seekTo(el, target);
-      if (!el.paused) el.pause();
-      continue;
-    }
-    if (el.readyState < 2) continue;
-    const drift = el.currentTime - target;
-    if (Math.abs(drift) > 0.3) {
-      seekTo(el, target);
-      el.playbackRate = 1;
-    } else {
-      correctRate(el, drift);
-    }
-    if (el.paused) el.play?.().catch(() => {});
-  }
-}
-
-function audioEntryFor(clip) {
-  const item = clipItem(clip);
-  if (!item || !item.url) return null;
-  let entry = audioEls.get(clip.id);
-  if (entry && entry.mediaId === clip.mediaId) return entry;
-  if (entry) {
-    entry.el.pause();
-    entry.el.removeAttribute("src");
-    entry.el.load?.();
-  }
-  const el = document.createElement("audio");
-  el.preload = "auto";
-  el.src = item.url;
-  entry = { el, mediaId: clip.mediaId };
-  audioEls.set(clip.id, entry);
-  return entry;
-}
-
-// 音频：音频轨上的片段（独立音频文件或视频拆出来的声音）按时间点对位播放
-function syncAudio(time) {
-  const live = new Set();
-  const existing = new Set();
-  for (const track of tl.value.tracks) {
-    if (track.kind !== "audio" || track.muted) continue;
-    for (const clip of track.clips) {
-      existing.add(clip.id);
-      const end = clip.start + clipLength(clip);
-      // 起播前留一点提前量，先把位置摆好，到点直接出声
-      if (time < clip.start - AUDIO_LEAD || time >= end) continue;
-      const entry = audioEntryFor(clip);
-      if (!entry) continue;
-      const { el } = entry;
-
-      if (time < clip.start) {
-        if (playing.value && el.readyState >= 2) {
-          live.add(clip.id);
-          if (el.paused && Math.abs(el.currentTime - clip.in) > 0.02) seekTo(el, clip.in);
-        }
-        continue;
-      }
-
-      live.add(clip.id);
-      const target = Math.max(0, clip.in + (time - clip.start));
-      if (!playing.value) {
-        if (!el.paused) el.pause();
-        if (Math.abs(el.currentTime - target) > 0.02) seekTo(el, target);
-        continue;
-      }
-      if (el.readyState < 2) continue;
-      const drift = el.currentTime - target;
-      if (Math.abs(drift) > 0.25) {
-        seekTo(el, target);
-        el.playbackRate = 1;
-      } else {
-        correctRate(el, drift);
-      }
-      if (el.paused) el.play().catch(() => {});
-    }
-  }
-  // 离开区间的音频一律静音，避免换段后旧声音还在响；片段被删掉的就回收掉
-  for (const [id, entry] of audioEls) {
-    if (!existing.has(id)) {
-      entry.el.pause();
-      entry.el.removeAttribute("src");
-      audioEls.delete(id);
-      continue;
-    }
-    if (!live.has(id) && !entry.el.paused) entry.el.pause();
-  }
-}
-
-function syncAll(time) {
-  syncVideo(time);
-  syncAudio(time);
-}
-
-watch(
+// ---------------------------------------------------------------- 预览 / 播放 / 全屏
+const {
+  fullscreen,
+  scheduleDraw,
+  sizeCanvas,
+  syncAll,
+  togglePlay,
+  stopPlayback,
+  enterFullscreen,
+  exitFullscreen,
+  onVisibilityChange,
+  dispose: disposePlayback,
+} = usePlayback({
+  tl,
   playhead,
-  (time) => {
-    if (!playing.value) {
-      syncAll(time);
-      scheduleDraw();
-    }
-  },
-  { flush: "post" }
-);
-
-watch(() => [tl.value.width, tl.value.height], sizeCanvas);
-
-function sizeCanvas() {
-  const canvas = previewEl.value;
-  if (!canvas) return;
-  canvas.width = Math.max(2, Number(tl.value.width) || 1280);
-  canvas.height = Math.max(2, Number(tl.value.height) || 720);
-  sizeFsCanvas();
-  scheduleDraw();
-}
-
-// 全屏画布按项目分辨率做后备缓冲，显示尺寸由 CSS 约束（保持比例、不超出屏幕）
-function sizeFsCanvas() {
-  const canvas = fsCanvasEl.value;
-  if (!canvas) return;
-  canvas.width = Math.max(2, Number(tl.value.width) || 1280);
-  canvas.height = Math.max(2, Number(tl.value.height) || 720);
-  scheduleDraw();
-}
-
-onMounted(() => {
-  sizeCanvas();
-  syncAll(playhead.value);
-  document.addEventListener("visibilitychange", onVisibilityChange);
-  // 之前有没跑完的导出：接着轮询
-  const session = exportSessions.get(props.nodeId);
-  if (session?.jobId && session.state?.status === "running") {
-    exportJobId = session.jobId;
-    exportState.value = { ...session.state };
-    pollExport();
-  }
-  if (scrollEl.value) {
-    availableWidth.value = scrollEl.value.clientWidth;
-    widthObserver = new ResizeObserver(() => {
-      if (scrollEl.value) availableWidth.value = scrollEl.value.clientWidth;
-    });
-    widthObserver.observe(scrollEl.value);
-  }
+  playing,
+  active: () => props.active,
+  clipItem,
+  totalDuration,
+  previewEl,
+  fsEl,
+  fsCanvasEl,
+  focusEditor,
 });
-
-// 标签页切到后台时 rAF 会被暂停，但音频还在播；直接停下，回来不会音画错位
-function onVisibilityChange() {
-  if (document.hidden && playing.value) stopPlayback();
-}
-
-// 取消选中节点时收起预览，同时停止播放，避免看不见画面还在跑
-watch(
-  () => props.active,
-  (value) => {
-    if (!value) {
-      if (fullscreen.value) exitFullscreen();
-      if (playing.value) stopPlayback();
-      return;
-    }
-    nextTick(() => {
-      sizeCanvas();
-      syncAll(playhead.value);
-    });
-  }
-);
-
-// ---------------------------------------------------------------- 播放
-let rafId = 0;
-let baseTime = 0;
-let basePlayhead = 0;
-
-function togglePlay() {
-  if (playing.value) stopPlayback();
-  else startPlayback();
-}
-
-function startPlayback() {
-  if (totalDuration.value <= 0) return;
-  if (playhead.value >= totalDuration.value - 0.05) playhead.value = 0;
-  playing.value = true;
-  basePlayhead = playhead.value;
-  baseTime = performance.now();
-  // 在用户手势的调用栈里先把音频拉起来，避免自动播放策略拦掉后面的 play()
-  syncAll(playhead.value);
-  scheduleDraw();
-  const tick = () => {
-    if (!playing.value) return;
-    playhead.value = basePlayhead + (performance.now() - baseTime) / 1000;
-    if (playhead.value >= totalDuration.value) {
-      playhead.value = totalDuration.value;
-      stopPlayback();
-      return;
-    }
-    syncAll(playhead.value);
-    scheduleDraw();
-    rafId = requestAnimationFrame(tick);
-  };
-  rafId = requestAnimationFrame(tick);
-}
-
-function stopPlayback() {
-  playing.value = false;
-  cancelAnimationFrame(rafId);
-  for (const el of videoEls.values()) el.pause?.();
-  for (const entry of audioEls.values()) entry.el.pause();
-  syncAll(playhead.value);
-  scheduleDraw();
-}
-
-// ---------------------------------------------------------------- 全屏预览
-const fullscreen = ref(false);
-// 是否真的进了浏览器原生全屏：iframe 未开 allowfullscreen 时会失败，退化为铺满窗口的浮层
-let nativeFs = false;
-
-async function enterFullscreen() {
-  if (fullscreen.value) return;
-  fullscreen.value = true;
-  await nextTick();
-  sizeFsCanvas();
-  scheduleDraw();
-  window.addEventListener("keydown", onFullscreenKey, true);
-  document.addEventListener("fullscreenchange", onFullscreenChange);
-  const el = fsEl.value;
-  if (el?.requestFullscreen) {
-    try {
-      await el.requestFullscreen();
-      nativeFs = true;
-    } catch {
-      nativeFs = false;
-    }
-  }
-}
-
-function exitFullscreen() {
-  if (!fullscreen.value) return;
-  fullscreen.value = false;
-  nativeFs = false;
-  window.removeEventListener("keydown", onFullscreenKey, true);
-  document.removeEventListener("fullscreenchange", onFullscreenChange);
-  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-  focusEditor();
-}
-
-// 用户用浏览器自身的 Esc 退出原生全屏时，浮层也一起关掉
-function onFullscreenChange() {
-  if (!document.fullscreenElement && nativeFs) {
-    nativeFs = false;
-    fullscreen.value = false;
-    window.removeEventListener("keydown", onFullscreenKey, true);
-    document.removeEventListener("fullscreenchange", onFullscreenChange);
-    focusEditor();
-  }
-}
-
-// 全屏浮层挂在 body 上，编辑器自身的按键收不到，单独监听
-function onFullscreenKey(event) {
-  if (keyOf(event) === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    exitFullscreen();
-    return;
-  }
-  if (matchShortcut(event, "timeline") === "timeline.play") {
-    event.preventDefault();
-    event.stopPropagation();
-    togglePlay();
-  }
-}
 
 // ---------------------------------------------------------------- 导出
-// 后端合成 MP4（2 视频轨 + 2 音频轨），这里负责提交任务、轮询进度，
-// 完成后把产物作为媒体派生一个下游节点
-const exportState = ref({ status: "idle", progress: 0, stage: "", message: "" });
-let exportJobId = "";
-let exportTimer = 0;
-
-const exportTitle = computed(() => {
-  const state = exportState.value;
-  if (state.status === "running") {
-    return `${state.stage || "导出中"} ${Math.round(state.progress * 100)}% · 点击取消`;
-  }
-  if (state.status === "error") return state.message || "导出失败";
-  if (state.status === "done") return "已导出并生成下游节点";
-  return "导出 MP4";
-});
-
-function buildExportPayload() {
-  const tracks = [];
-  let missing = "";
-  for (const track of tl.value.tracks) {
-    // 禁用 / 静音的轨道不进合成，缺素材也不该拦住导出
-    if (trackOff(track)) {
-      tracks.push({ kind: track.kind, clips: [] });
-      continue;
-    }
-    const clips = [];
-    for (const clip of track.clips) {
-      const item = clipItem(clip);
-      if (!item) continue;
-      if (!item.ref?.filename) {
-        missing = missing || clipName(clip);
-        continue;
-      }
-      clips.push({
-        id: clip.id,
-        kind: item.kind,
-        name: item.name,
-        start: clip.start,
-        in: clip.in,
-        out: clip.out,
-        ref: {
-          filename: item.ref.filename,
-          subfolder: item.ref.subfolder || "",
-          type: item.ref.type || "input",
-        },
-      });
-    }
-    tracks.push({ kind: track.kind, clips });
-  }
-  return {
-    payload: {
-      width: Number(tl.value.width) || 1280,
-      height: Number(tl.value.height) || 720,
-      fps: Number(tl.value.fps) || 30,
-      tracks,
-    },
-    missing,
-  };
-}
-
-function stopExportPoll() {
-  if (exportTimer) clearTimeout(exportTimer);
-  exportTimer = 0;
-}
-
-function toggleExport() {
-  if (exportState.value.status === "running") cancelExport();
-  else startExport();
-}
-
-async function startExport() {
-  if (exportState.value.status === "running" || !totalDuration.value) return;
-  const { payload, missing } = buildExportPayload();
-  if (missing) {
-    exportState.value = {
-      status: "error",
-      progress: 0,
-      stage: "",
-      message: `素材还没上传完成：${missing}`,
-    };
-    return;
-  }
-  if (!payload.tracks.some((track) => track.clips.length)) {
-    exportState.value = { status: "error", progress: 0, stage: "", message: "时间线是空的" };
-    return;
-  }
-
-  exportState.value = { status: "running", progress: 0, stage: "提交中", message: "" };
-  try {
-    const response = await fetch("/infinite_canvas/api/timeline/export", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json();
-    if (!response.ok || !data.jobId) throw new Error(data?.error || "导出任务创建失败");
-    exportJobId = data.jobId;
-    pollExport();
-  } catch (error) {
-    exportState.value = {
-      status: "error",
-      progress: 0,
-      stage: "",
-      message: error?.message || "导出任务创建失败",
-    };
-  }
-}
-
-function pollExport() {
-  stopExportPoll();
-  exportTimer = setTimeout(async () => {
-    if (!exportJobId) return;
-    const jobId = exportJobId;
-    try {
-      const response = await fetch(`/infinite_canvas/api/timeline/export/${jobId}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data?.error || "获取导出进度失败");
-
-      if (data.status === "running") {
-        exportState.value = {
-          status: "running",
-          progress: Number(data.progress) || 0,
-          stage: data.stage || "导出中",
-          message: "",
-        };
-        pollExport();
-        return;
-      }
-      exportJobId = "";
-      if (data.status === "done") {
-        finishExport(data.result);
-        return;
-      }
-      if (data.status === "cancelled") {
-        exportState.value = { status: "idle", progress: 0, stage: "", message: "" };
-        return;
-      }
-      exportState.value = {
-        status: "error",
-        progress: 0,
-        stage: "",
-        message: data.error || "导出失败",
-      };
-    } catch (error) {
-      stopExportPoll();
-      exportState.value = {
-        status: "error",
-        progress: 0,
-        stage: "",
-        message: error?.message || "获取导出进度失败",
-      };
-    }
-  }, 400);
-}
-
-async function cancelExport() {
-  stopExportPoll();
-  const jobId = exportJobId;
-  exportJobId = "";
-  exportState.value = { status: "idle", progress: 0, stage: "", message: "" };
-  if (!jobId) return;
-  try {
-    await fetch(`/infinite_canvas/api/timeline/export/${jobId}/cancel`, { method: "POST" });
-  } catch {
-    // 取消失败也不影响前端状态，任务最多在后台跑完
-  }
-}
-
-// 导出完成：把 MP4 作为产物派生一个下游节点（时间线的素材池不往下传）
-function finishExport(result) {
-  if (!result?.filename) {
-    exportState.value = {
-      status: "error",
-      progress: 0,
-      stage: "",
-      message: "导出结果缺少文件名",
-    };
-    return;
-  }
-  const items =
-    graph?.itemsFromRefs?.([
-      {
-        filename: result.filename,
-        subfolder: result.subfolder || "",
-        type: result.type || "output",
-        name: result.name || result.filename,
-        kind: "video",
-      },
-    ]) || [];
-  graph?.captureUndo?.(true);
-  graph?.spawnChildNode?.(props.nodeId, items, { inherit: false });
-  exportState.value = { status: "done", progress: 1, stage: "完成", message: "" };
-  window.setTimeout(() => {
-    if (exportState.value.status === "done") {
-      exportState.value = { status: "idle", progress: 0, stage: "", message: "" };
-    }
-  }, 3000);
-}
-
-// 记录每个节点的导出状态，供组件重新挂载后接着轮询
-watch(
-  exportState,
-  (state) => {
-    exportSessions.set(props.nodeId, { jobId: exportJobId, state: { ...state } });
-  },
-  { deep: true }
-);
+const { exportState, exportTitle, toggleExport, stopExportPoll, resume: resumeExport } =
+  useTimelineExport({
+    nodeId: props.nodeId,
+    graph,
+    tl,
+    totalDuration,
+    trackOff,
+    clipItem,
+    clipName,
+  });
 
 // ---------------------------------------------------------------- 键盘
 function isTypingTarget(target) {
@@ -2307,26 +1321,29 @@ watch(
   () => nextTick(scheduleDraw)
 );
 
+onMounted(() => {
+  sizeCanvas();
+  syncAll(playhead.value);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  // 之前有没跑完的导出：接着轮询
+  resumeExport();
+  if (scrollEl.value) {
+    availableWidth.value = scrollEl.value.clientWidth;
+    widthObserver = new ResizeObserver(() => {
+      if (scrollEl.value) availableWidth.value = scrollEl.value.clientWidth;
+    });
+    widthObserver.observe(scrollEl.value);
+  }
+});
+
 onBeforeUnmount(() => {
   if (widthObserver) widthObserver.disconnect();
   document.removeEventListener("visibilitychange", onVisibilityChange);
-  closeBinPreview();
   stopExportPoll();
-  exitFullscreen();
   stopPlayback();
   stopTrackResize();
   endClipDrag();
-  cancelAnimationFrame(drawRaf);
-  for (const el of videoEls.values()) {
-    el.pause?.();
-    el.removeAttribute("src");
-  }
-  videoEls.clear();
-  for (const entry of audioEls.values()) {
-    entry.el.pause();
-    entry.el.removeAttribute("src");
-  }
-  audioEls.clear();
+  disposePlayback();
 });
 </script>
 
@@ -2561,518 +1578,6 @@ onBeforeUnmount(() => {
 
 .tl-footer-note.is-error {
   color: var(--c-danger);
-}
-
-/* ---------------------------------------------------------------- 素材池 */
-.tl-bin {
-  flex: 0 0 auto;
-  height: 62px;
-  padding: 4px;
-  border: 1px solid var(--c-line);
-  border-radius: 10px;
-  background: var(--c-surface-2);
-  overflow: hidden;
-}
-
-.tl-bin-scroll {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  overscroll-behavior: contain;
-}
-
-.tl-bin-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.tl-bin-item {
-  position: relative;
-  flex: 0 0 auto;
-  width: 84px;
-  height: 52px;
-  border: 1px solid var(--c-line);
-  border-radius: 7px;
-  background: var(--c-surface-3);
-  overflow: hidden;
-  cursor: grab;
-}
-
-.tl-bin-item:active {
-  cursor: grabbing;
-}
-
-.tl-bin-item img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  pointer-events: none;
-}
-
-.tl-bin-audio {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  color: var(--c-muted);
-  font-size: 10px;
-  pointer-events: none;
-}
-
-.tl-bin-kind {
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 9px;
-  line-height: 13px;
-  pointer-events: none;
-}
-
-.tl-bin-dur {
-  position: absolute;
-  right: 3px;
-  bottom: 2px;
-  color: #fff;
-  font-size: 9px;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
-  pointer-events: none;
-}
-
-/* 自身素材右上角删除按钮：和普通节点的素材条一致，常驻的圆形小按钮 */
-.tl-bin-delete {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  z-index: 2;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(15, 15, 20, 0.78);
-  color: var(--c-text);
-  opacity: 0.85;
-  cursor: pointer;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
-}
-
-.tl-bin-item:hover .tl-bin-delete {
-  opacity: 1;
-}
-
-.tl-bin-delete:hover {
-  background: rgba(255, 107, 107, 0.85);
-  color: #fff;
-}
-
-/* 上游素材：左上角亮色小圆点，类型标签往右让位 */
-.tl-bin-flag {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--c-accent);
-  opacity: 0.85;
-  pointer-events: none;
-}
-
-.tl-bin-item.is-input .tl-bin-kind {
-  left: 12px;
-}
-
-.tl-bin-add {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 36px;
-  height: 52px;
-  border: 1px dashed var(--c-line);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--c-muted);
-  cursor: pointer;
-}
-
-.tl-bin-add:hover {
-  color: var(--c-text);
-  border-color: var(--c-muted);
-}
-
-.tl-bin-empty {
-  color: var(--c-muted-2);
-  font-size: 10px;
-  white-space: nowrap;
-  padding-left: 4px;
-}
-
-/* ---------------------------------------------------------------- 时间线 */
-.tl-timeline {
-  position: relative;
-  display: flex;
-  /* 底部多了导出条：时间线吸收剩余高度，节点默认高度下不会挤出去 */
-  flex: 1 1 206px;
-  min-height: 0;
-  border: 1px solid var(--c-line);
-  border-radius: 10px;
-  background: var(--c-surface-2);
-  overflow: hidden;
-}
-
-.tl-labels {
-  flex: 0 0 56px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-right: 1px solid var(--c-line);
-  background: var(--c-surface-2);
-}
-
-.tl-label-spacer {
-  height: 22px;
-  border-bottom: 1px solid var(--c-line);
-}
-
-.tl-label {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 0 2px;
-  height: 46px;
-  border-bottom: 1px solid var(--c-line);
-  color: var(--c-muted);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-}
-
-.tl-label-id {
-  font-size: 9px;
-}
-
-/* 轨道开关：视频轨禁用 / 音频轨静音 */
-.tl-track-toggle {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--c-muted);
-  cursor: pointer;
-}
-
-.tl-track-toggle:hover {
-  background: color-mix(in srgb, var(--c-text) 12%, transparent);
-  color: var(--c-text);
-}
-
-.tl-track-toggle.is-off {
-  color: var(--c-danger);
-}
-
-.tl-track-toggle.is-off:hover {
-  background: var(--c-danger-soft);
-  color: var(--c-danger);
-}
-
-/* 被禁用 / 静音的轨道上的片段压暗，一眼能看出不参与合成 */
-.tl-clip.is-track-off {
-  opacity: 0.42;
-}
-
-.tl-label.is-audio {
-  color: var(--c-muted-2);
-}
-
-.tl-scroll {
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-
-.tl-content {
-  position: relative;
-}
-
-.tl-ruler {
-  position: relative;
-  height: 22px;
-  border-bottom: 1px solid var(--c-line);
-  cursor: ew-resize;
-}
-
-.tl-tick {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--c-line);
-}
-
-.tl-tick-label {
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  color: var(--c-muted-2);
-  font-size: 9px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.tl-head-cap {
-  position: absolute;
-  top: 0;
-  width: 9px;
-  height: 9px;
-  margin-left: -4px;
-  border-radius: 2px 2px 4px 4px;
-  background: var(--accent-yellow);
-  pointer-events: none;
-}
-
-.tl-tracks {
-  position: relative;
-}
-
-.tl-track {
-  position: relative;
-  height: 46px;
-  border-bottom: 1px solid var(--c-line);
-  background: color-mix(in srgb, var(--c-text) 3%, transparent);
-}
-
-.tl-track.is-audio {
-  background: color-mix(in srgb, var(--c-text) 1.5%, transparent);
-}
-
-/* 轨道名下边缘的拖拽条：只有这一列能改轨道高度（只放大，高度落在 track.h 上） */
-.tl-track-resize {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -3px;
-  z-index: 4;
-  height: 7px;
-  cursor: ns-resize;
-}
-
-.tl-track-resize:hover {
-  background: color-mix(in srgb, var(--c-accent) 30%, transparent);
-}
-
-.tl-clip {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  border: 1px solid var(--c-line);
-  border-radius: 6px;
-  background: var(--c-surface-3);
-  overflow: hidden;
-  cursor: grab;
-  user-select: none;
-}
-
-.tl-clip.is-audio {
-  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-surface-3));
-}
-
-.tl-clip.is-selected {
-  border-color: var(--accent-yellow);
-  box-shadow: 0 0 0 1px var(--accent-yellow);
-  z-index: 3;
-}
-
-/* 拖拽落点预览 */
-.tl-drop {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--accent-yellow);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent-yellow) 18%, transparent);
-  pointer-events: none;
-  /* 高于片段：拖动已有片段时，落点预览要能盖在目标区间的旧片段上 */
-  z-index: 4;
-}
-
-.tl-drop-label {
-  color: var(--accent-yellow);
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.tl-clip-thumb {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0.6;
-  pointer-events: none;
-}
-
-.tl-clip-name {
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 3px;
-  color: #fff;
-  font-size: 9px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-  pointer-events: none;
-}
-
-.tl-clip-link {
-  position: absolute;
-  /* 让开右侧 7px 的裁剪把手，避免挡住拖拽裁剪 */
-  right: 12px;
-  top: 3px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.5);
-  color: #fff;
-  cursor: pointer;
-}
-
-.tl-clip-link:hover {
-  background: rgba(0, 0, 0, 0.75);
-}
-
-/* 已解锁：图标压暗，点一下按当前相对位置重新上锁 */
-.tl-clip-link.is-off {
-  opacity: 0.6;
-}
-
-.tl-trim {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 7px;
-  cursor: ew-resize;
-}
-
-.tl-trim.is-left {
-  left: 0;
-}
-
-.tl-trim.is-right {
-  right: 0;
-}
-
-.tl-clip:hover .tl-trim {
-  background: color-mix(in srgb, var(--accent-yellow) 45%, transparent);
-}
-
-.tl-playhead {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  margin-left: -0.5px;
-  background: var(--accent-yellow);
-  pointer-events: none;
-  z-index: 4;
-}
-
-/* ---------------------------------------------------------------- 拖拽影子 */
-.tl-ghost {
-  position: fixed;
-  z-index: 4000;
-  width: 84px;
-  height: 52px;
-  margin-left: -42px;
-  margin-top: -26px;
-  border-radius: 7px;
-  border: 1px solid var(--accent-yellow);
-  background: var(--c-surface-3);
-  overflow: hidden;
-  pointer-events: none;
-  box-shadow: 0 6px 18px var(--c-shadow);
-}
-
-.tl-ghost img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.tl-ghost span {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  color: var(--c-text);
-  font-size: 10px;
-}
-
-/* 素材气泡预览：与节点上的素材气泡同款 */
-.tl-bubble {
-  position: fixed;
-  z-index: 3500;
-  border: 1px solid var(--c-line);
-  border-radius: 12px;
-  background: var(--c-panel);
-  box-shadow: 0 18px 40px var(--c-shadow);
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.tl-bubble img,
-.tl-bubble video {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-.tl-bubble-name {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 6px 8px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
-  color: #fff;
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* ---------------------------------------------------------------- 全屏预览 */
