@@ -252,6 +252,10 @@ function withFileNote(msg) {
   for (const f of files) {
     if (f.kind === "text") {
       texts.push(`--- ${f.name} ---\n${f.text || ""}`);
+    } else if (f.kind === "image") {
+      // 图已经落盘：把文件名告诉模型，工作流直接拿它当输入，不用再去目录里猜
+      const dir = f.ref && f.ref.type === "output" ? "output" : "input";
+      notes.push(`${f.name}（图片，已在 ${dir} 目录）`);
     } else {
       notes.push(`${f.name}（${f.kind === "video" ? "视频" : "音频"}，已上传到 input 目录）`);
     }
@@ -265,11 +269,13 @@ function withFileNote(msg) {
 
 async function send() {
   const text = draft.value.trim();
-  // 只发「已经就绪」的附件：图片要有 data URL，视频 / 音频要已经传进 input 目录，
-  // 粘贴的文本卡片本身就是正文，不需要上传
+  // 图片正在落盘 / 视频音频正在上传时先别发：否则附件会被静默丢掉，模型只看到一句话
+  if (pendingFiles.value.some((f) => f.pending)) return;
+  // 只发「已经就绪」的附件：图片要有 data URL 且落盘结束，视频 / 音频要已经
+  // 传进 input 目录，粘贴的文本卡片本身就是正文，不需要上传
   const attachments = pendingFiles.value.filter((f) =>
     f.kind === "image"
-      ? !!f.dataUrl
+      ? !!f.dataUrl && !f.pending
       : f.kind === "text"
         ? !!f.text
         : !!f.ref && !f.error
@@ -285,11 +291,12 @@ async function send() {
   const userMsg = { role: "user", text, ts: Date.now() };
   const images = attachments.filter((f) => f.kind === "image").map((f) => f.dataUrl);
   const files = attachments
-    .filter((f) => f.kind !== "image")
+    // 落盘失败的图只能当视觉输入，别给它编一个不存在的文件名
+    .filter((f) => f.kind !== "image" || f.ref)
     .map((f) =>
       f.kind === "text"
         ? { name: f.name, kind: "text", size: f.size, lines: f.lines, text: f.text }
-        : { name: f.name, kind: f.kind, ref: f.ref }
+        : { name: (f.ref && f.ref.filename) || f.name, kind: f.kind, ref: f.ref }
     );
   if (images.length) userMsg.images = images;
   if (files.length) userMsg.files = files;

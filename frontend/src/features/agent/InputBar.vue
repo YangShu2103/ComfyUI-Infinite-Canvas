@@ -383,7 +383,7 @@
             class="ap-send"
             type="button"
             title="发送"
-            :disabled="!draft.trim() && !pendingFiles.length"
+            :disabled="(!draft.trim() && !pendingFiles.length) || pendingFiles.some((f) => f.pending)"
             @click="emit('send')"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
@@ -628,7 +628,8 @@ async function addRefs(refs) {
       );
       continue;
     }
-    // 先拿 /view 当预览，dataUrl 转完再补上；没有 dataUrl 的图片发送时会被跳过
+    // 先拿 /view 当预览，dataUrl 转完再补上；没有 dataUrl 的图片发送时会被跳过。
+    // 素材库里选的图本来就在磁盘上，ref 直接带上，工作流能直接引用
     const att = reactive({
       id: nextAttId(),
       kind,
@@ -636,6 +637,8 @@ async function addRefs(refs) {
       url: viewUrlOf(target),
       dataUrl: "",
       pending: true,
+      ref: target,
+      error: "",
     });
     pendingFiles.value.push(att);
     try {
@@ -668,12 +671,25 @@ function addFiles(fileList) {
     if (!kind) continue;
     if (kind === "image") {
       if (file.size > MAX_IMAGE) continue;
-      const att = reactive({ id: nextAttId(), kind, name: file.name, url: "", dataUrl: "" });
+      // 图要同时喂给两个地方：data URL 给模型看，落盘后的文件名给工作流。
+      // 只留 data URL 的话，模型认得图却叫不出文件名，工具层就断了
+      const att = reactive({
+        id: nextAttId(),
+        kind,
+        name: file.name,
+        url: "",
+        dataUrl: "",
+        pending: true,
+        ref: null,
+        error: "",
+      });
       pendingFiles.value.push(att);
       readDataUrl(file)
         .then((dataUrl) => {
           att.dataUrl = dataUrl;
           att.url = dataUrl;
+          // 落盘失败也不挡发送：还能当纯视觉输入用，只是工作流引用不了
+          return uploadAttachment(file, att, dataUrl);
         })
         .catch(() => removePending(att));
       continue;
@@ -716,9 +732,9 @@ function addPastedText(raw) {
   return true;
 }
 
-async function uploadAttachment(file, att) {
+async function uploadAttachment(file, att, knownDataUrl = "") {
   try {
-    const dataUrl = await readDataUrl(file);
+    const dataUrl = knownDataUrl || (await readDataUrl(file));
     const data = await uploadMediaAttachment(dataUrl, file.name);
     if (!data?.filename) throw new Error("上传失败");
     att.ref = {

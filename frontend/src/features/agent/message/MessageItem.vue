@@ -20,7 +20,7 @@
     </div>
     <!-- 附件：视频 / 音频只列名字（文件在 input 目录里），
          粘贴的长文本收成一张卡片（正文随消息发给模型，这里不铺开） -->
-    <div v-if="msg.files && msg.files.length" class="ap-file-list">
+    <div v-if="msg.files && msg.files.some((f) => f.kind !== 'image')" class="ap-file-list">
       <template v-for="(f, j) in msg.files" :key="j">
         <span v-if="f.kind === 'text'" class="ap-file-card">
           <span class="ap-file-ico" aria-hidden="true">
@@ -44,7 +44,7 @@
             <span class="ap-file-meta">{{ textMeta(f) }}</span>
           </span>
         </span>
-        <span v-else class="ap-file-chip" :title="f.name">
+        <span v-else-if="f.kind !== 'image'" class="ap-file-chip" :title="f.name">
           <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
             <path
               v-if="f.kind === 'video'"

@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import base64
 import json
 import os
 
@@ -113,6 +114,33 @@ TOOL_SPECS = [
                     "query": {"type": "string", "description": "文件名关键字，可留空"},
                     "type": {"type": "string", "enum": ["input", "output"], "description": "素材目录，默认 input"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "view_asset",
+            "description": (
+                "看素材库里某张图的实际画面（画里有什么、人物长相、颜色、构图）。"
+                "只在需要判断图片内容时用，比如「哪张是老人肖像」「这张什么风格」。"
+                "只返回缩略图，一次看一张，每次对话最多看 4 张。"
+                "如果只是要把图交给工作流当输入，直接用文件名，不需要调用它。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filename": {
+                        "type": "string",
+                        "description": "素材库里真实存在的图片文件名，先用 list_assets 确认",
+                    },
+                    "type": {
+                        "type": "string",
+                        "enum": ["input", "output"],
+                        "description": "素材目录，默认 input（聊天里发的图在 input）",
+                    },
+                },
+                "required": ["filename"],
             },
         },
     },
@@ -358,6 +386,9 @@ GENERATE_TOOLS = {"generate"}
 # 展示类工具：同样直接执行并把产物推给前端，但不跑工作流（秒回）
 SHOW_TOOLS = {"show_asset"}
 
+# 看图类工具：把素材压成缩略图交给模型（不是给用户看），需要视觉模型
+VIEW_TOOLS = {"view_asset"}
+
 # 写类工具名单：这些要经前端执行
 WRITE_TOOLS = {
     "add_node",
@@ -483,6 +514,10 @@ def is_generate_tool(name):
 
 def is_show_tool(name):
     return name in SHOW_TOOLS
+
+
+def is_view_tool(name):
+    return name in VIEW_TOOLS
 
 
 # ---------------------------------------------------------------- 读类工具执行
@@ -658,6 +693,79 @@ def exec_read_tool(name, args):
             "把这句话原样告诉用户，让他重启 ComfyUI 后重试，不要换别的工具凑合。"
         )
     }
+
+# ---------------------------------------------------------------- 看图工具执行
+# OpenAI 兼容接口的工具结果只能是文本，塞不进图片。所以这里只负责把素材压成
+# 缩略图 data URL，由 routes/agent.py 把图作为一条 user 消息补进对话，
+# 模型下一轮就能看到。少传原图：一张 8MB 的图会直接顶爆上下文。
+
+_VIEW_MAX_SIDE = 768
+_VIEW_QUALITY = 80
+
+
+def _thumb_data_url(path, limit=_VIEW_MAX_SIDE):
+    """把图片压成最长边 768 的 JPEG，返回 (dataUrl, 原始宽, 原始高)"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.open(path) as img:
+        width, height = img.size
+        scale = min(1.0, limit / max(width, height))
+        if scale < 1:
+            img = img.resize((max(1, round(width * scale)), max(1, round(height * scale))))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buffer = BytesIO()
+        img.save(buffer, "JPEG", quality=_VIEW_QUALITY)
+    data = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{data}", width, height
+
+
+def exec_view_asset(args):
+    """读一张素材图，返回 (ok, {"filename","dataUrl","width","height"} | {"error"})"""
+    from .comfy import _output_kind
+    from .paths import _dir_for_type
+
+    wanted = str(args.get("filename") or "").strip()
+    if not wanted:
+        return False, {"error": "filename 不能为空"}
+    kind = str(args.get("type") or "input")
+    if kind not in ("input", "output"):
+        kind = "input"
+
+    base = wanted.rsplit("/", 1)[-1]
+    hit = None
+    # 先按指定目录找，再找另一个目录：聊天里贴的图在 input，产物在 output，
+    # 模型经常把 type 猜错，这里替它兜一下
+    for pool_kind in (kind, "output" if kind == "input" else "input"):
+        pool = _list_assets(pool_kind)
+        hit = next((item for item in pool if item["filename"] == wanted), None)
+        if hit is None:
+            hit = next((item for item in pool if item["filename"] == base), None)
+        if hit is not None:
+            kind = pool_kind
+            break
+    if hit is None:
+        return False, {"error": f"素材库里找不到「{wanted}」，先用 list_assets 确认真实文件名"}
+    if _output_kind(hit["filename"]) != "image":
+        return False, {"error": f"「{hit['filename']}」不是图片，看不了"}
+
+    path = os.path.join(_dir_for_type(kind), hit["subfolder"], hit["filename"])
+    try:
+        # 超大文件先挡住：解码一张几百 MB 的 TIFF 会把服务拖死
+        if os.path.getsize(path) > 50 * 1024 * 1024:
+            return False, {"error": f"「{hit['filename']}」太大了（超过 50MB），不适合直接看"}
+        data_url, width, height = _thumb_data_url(path)
+    except Exception as exc:  # 图片损坏 / 格式不支持都归到这里
+        return False, {"error": f"读取「{hit['filename']}」失败：{exc}"}
+    return True, {
+        "filename": hit["filename"],
+        "dataUrl": data_url,
+        "width": width,
+        "height": height,
+    }
+
 
 # ---------------------------------------------------------------- 展示类工具执行
 # 用户说「把刚才那张发给我」时，不需要重跑工作流：素材本来就在 input / output 里，

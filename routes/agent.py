@@ -516,6 +516,12 @@ _AGENT_CANVAS_PROMPT = (
     "**你有这个能力，不要回答「我做不到」或让用户自己去素材库找。**"
     "文件名先用 list_assets 确认真实名字（工作流产出的图在 output 目录，type 传 output）。\n"
     "用户指的是「刚才那张」「上一张」但你不知道文件名时，先 list_assets 列最近的几个再挑，别猜。\n\n"
+    "## 看图片内容\n"
+    "list_assets 只给文件名，看不到画面。用户问「这张画的是什么」「哪张是 xx」「这张风格对不对」时，"
+    "用 view_asset 看实际画面，一次一张，每轮最多 4 张。\n"
+    "只是要把图交给工作流当输入，或者要发给用户看，直接用文件名，不要调用 view_asset。\n"
+    "用户自己在对话里发的图，内容你已经能看到，不用再 view_asset 一遍；"
+    "要跑工作流时用消息里给出的那个文件名。\n\n"
     "## 用户的提示词库\n"
     "用户说「我之前收藏的提示词」「用我常用的那个风格」「库里那条反推模版」时，用 list_prompts 查，"
     "**不要凭空编一条提示词糊弄过去**。列表只回名字、类型和前 200 字预览；"
@@ -1076,6 +1082,8 @@ async def agent_chat(request):
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             rounds = max(1, min(int(cfg.get("tool_rounds") or _agent_tools.MAX_TOOL_ROUNDS), 50))
+            # view_asset 每轮对话最多看 4 张：图片进上下文很贵，而且之后每轮都要重发
+            viewed_total = 0
             for _round in range(rounds):
                 body = {"model": model, "messages": messages, "stream": True}
                 if specs:
@@ -1219,6 +1227,7 @@ async def agent_chat(request):
                         ],
                     }
                 )
+                round_views = []
                 for i, tc in enumerate(tool_calls):
                     call_id = tc["id"] or f"call_{_round}_{i}"
                     # 模型偶尔会在工具名里带空格 / 换行，不 strip 会落到「未知工具」
@@ -1330,6 +1339,52 @@ async def agent_chat(request):
                                 )
                             )
                             result = {"error": error_text}
+                    elif _agent_tools.is_view_tool(name):
+                        # 看图类：工具结果只能放文本，所以这里只回摘要，
+                        # 缩略图在下一轮之前补成一条 user 消息（见本轮末尾的 round_views）
+                        await resp.write(
+                            sse({"tool_start": {"id": call_id, "name": name, "args": args}})
+                        )
+                        if not cfg.get("vision"):
+                            ok, payload = False, {
+                                "error": "当前连接没有开启视觉，看不到图片内容。"
+                                "请在连接设置里勾选「支持图片输入」，或换一个能看图的模型。"
+                            }
+                        elif viewed_total >= 4:
+                            ok, payload = False, {
+                                "error": "本轮已经看过 4 张图，先基于已经看到的内容回答"
+                            }
+                        else:
+                            # 解码 / 缩放是纯 CPU 活，扔线程里跑，别卡住 SSE 和别的请求
+                            ok, payload = await asyncio.to_thread(
+                                _agent_tools.exec_view_asset, args
+                            )
+                        detail = ""
+                        if ok:
+                            viewed_total += 1
+                            round_views.append(payload)
+                            detail = f"{payload['filename']}（{payload['width']}×{payload['height']}）"
+                            result = {
+                                "ok": True,
+                                "filename": payload["filename"],
+                                "size": detail,
+                                "note": "图片内容会作为下一条消息发给你，看到什么直接说就行",
+                            }
+                        else:
+                            result = {"error": str(payload.get("error") or "读取失败")}
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_done": {
+                                        "id": call_id,
+                                        "name": name,
+                                        "ok": ok,
+                                        "error": "" if ok else result["error"],
+                                        "detail": detail,
+                                    }
+                                }
+                            )
+                        )
                     elif _agent_tools.is_write_tool(name):
                         command_id = f"{call_id}_{name}"
                         # 内部等待按「画布 + 命令」建键：两个标签页可能拿到相同的
@@ -1393,6 +1448,24 @@ async def agent_chat(request):
                             "content": json.dumps(result, ensure_ascii=False)[:8000],
                         }
                     )
+
+                # 本轮看过的图集中补一条 user 消息：必须等所有 tool 消息都写完再插，
+                # 否则 tool 消息之间夹了 user 消息，部分上游会校验失败
+                if round_views:
+                    content = [
+                        {"type": "text", "text": "以下是刚才用 view_asset 看到的图片内容："}
+                    ]
+                    for view in round_views:
+                        content.append(
+                            {
+                                "type": "text",
+                                "text": f"{view['filename']}（{view['width']}×{view['height']}）",
+                            }
+                        )
+                        content.append(
+                            {"type": "image_url", "image_url": {"url": view["dataUrl"]}}
+                        )
+                    messages.append({"role": "user", "content": content})
     except asyncio.CancelledError:
         # 前端断开（关闭面板 / 点了停止）：只清本次请求挂起的等待
         for key in mine:

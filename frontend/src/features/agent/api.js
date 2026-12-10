@@ -122,7 +122,7 @@ export function reportCanvas(payload) {
 
 // 对话附件：视频 / 音频先传到 ComfyUI 的 input 目录
 export function uploadMediaAttachment(dataUrl, name) {
-  return request("/media/upload", {
+  return request("/media", {
     method: "POST",
     json: { data: dataUrl, name },
     errorLabel: "上传失败",

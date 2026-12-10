@@ -18,6 +18,7 @@ const TOOL_LABELS = {
   list_workflows: "查看工作流列表",
   get_workflow_fields: "查看工作流字段",
   list_assets: "查看素材库",
+  view_asset: "查看图片",
   list_prompts: "查看提示词库",
   generate: "生成内容",
   show_asset: "展示素材",
