@@ -15,7 +15,6 @@ export function useGraphMedia({
   addNode,
   baseData,
   nextTitle,
-  findNode,
   renameNode,
   runUpload,
   writeParams,

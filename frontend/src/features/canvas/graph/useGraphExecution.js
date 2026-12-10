@@ -15,7 +15,6 @@ export function useGraphExecution({
   uploadInFlight,
   baseData,
   nextTitle,
-  findNode,
   uploadFile,
   itemsFromRefs,
   measureImage,

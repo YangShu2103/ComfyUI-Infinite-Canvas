@@ -171,6 +171,7 @@ import { openDialog } from "../../dialogs.js";
 import { parseOps } from "./utils/legacyOps.js";
 // 工具执行（改画布 + 回传结果）和产物预览：子组件和这里共用同一套
 import { useAgentTools } from "./useAgentTools.js";
+import { traceText } from "./utils/agentTools.js";
 import { preview, closePreview } from "./useAgentPreview.js";
 // 对话列表（含新建对话）：会话切换 / 改名 / 删除都收在子组件里
 import SessionMenu from "./SessionMenu.vue";

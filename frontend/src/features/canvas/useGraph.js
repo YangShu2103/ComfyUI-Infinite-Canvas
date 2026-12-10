@@ -44,7 +44,6 @@ export function useGraph() {
   let nodeSeq = 0;
   let edgeSeq = 0;
   // 节点 / 连线的自增序号：拆分出去的模块只能通过这两个函数推进，避免各持一份
-  const getLoading = () => loading;
   const nextNodeSeq = () => {
     nodeSeq += 1;
     return nodeSeq;
@@ -64,6 +63,17 @@ export function useGraph() {
   const connectSnap = ref(null);
   // 加载画布时整体替换 nodes/edges，需要让同步/回收的监听跳过这一轮
   let loading = false;
+
+  // 拆分出去的模块只能通过这些访问器读写 core 里的可变状态
+  const getLoading = () => loading;
+  const setLoading = (value) => {
+    loading = value;
+  };
+  const getSeq = () => ({ node: nodeSeq, edge: edgeSeq });
+  const setSeq = ({ node, edge }) => {
+    nodeSeq = node;
+    edgeSeq = edge;
+  };
   // Vue Flow 允许落在端口附近就吸附连接，此时 mouseup 的 target 可能是画布，
   // 用 connect 事件先行标记，避免把有效连接误判成"在空白处松手"
   let justConnected = false;
@@ -95,18 +105,16 @@ export function useGraph() {
     layoutRevision,
     boxSelectedIds,
     baseData,
+    snapshotMediaKeys: (...args) => snapshotMediaKeys(...args),
+    abortPrompt: (...args) => abortPrompt(...args),
     getLoading,
-    setLoading: (value) => {
-      loading = value;
-    },
-    getSeq: () => ({ node: nodeSeq, edge: edgeSeq }),
-    setSeq: ({ node, edge }) => {
-      nodeSeq = node;
-      edgeSeq = edge;
-    },
+    setLoading,
+    getSeq,
+    setSeq,
   });
-  const { captureUndo, flushUndo, undo, exportCanvas, loadCanvas, resetCanvas, isRestoring } = history;
-
+  const {
+    captureUndo, undo, isRestoring,
+  } = history;
 
   // ------------------------------------------------------------ 节点创建 / 上传
   const nodesApi = useGraphNodes({
@@ -121,32 +129,23 @@ export function useGraph() {
     fetchWorkflowFields: (...args) => fetchWorkflowFields(...args),
   });
   const {
-    addNode, createShot, filesToPlaceholders, findNode, findNodeByTitle,
-    itemsFromRefs, nextTitle, renameNode, retryUpload, runUpload,
-    setNodePrompt, spawnPreprocessNode, spawnPromptNode, spawnPromptNodeAt, spawnTimelineNode,
-    uploadFile, waitForUploads, writeParams,
+    addNode, filesToPlaceholders, findNode, itemsFromRefs, nextTitle,
+    renameNode, runUpload, spawnPromptNodeAt, uploadFile, waitForUploads,
+    writeParams,
   } = nodesApi;
-
-  // ------------------------------------------------------------ 视图与连线手势
-  const viewApi = useGraphView({
-    flow,
-    nodes,
-    connectSnap,
-    connectStart,
-    justConnected,
-    captureUndo,
-  });
-  const {
-    fitCanvas, focusNode, locateByTitle, onDblClick, trackConnectPointer,
-    offConnect, offConnectStart, offConnectEnd,
-  } = viewApi;
 
   // ------------------------------------------------------------ 素材挂载与节点尺寸
   const mediaApi = useGraphMedia({
     flow,
     nodes,
     edges,
+    addNode,
     baseData,
+    nextTitle,
+    renameNode,
+    runUpload,
+    writeParams,
+    filesToPlaceholders,
     nextNodeSeq,
     nextEdgeSeq,
     getLoading,
@@ -154,10 +153,25 @@ export function useGraph() {
     captureUndo,
   });
   const {
-    addEdge, appendFilesToShot, appendItems, appendMedia, applyNodeRatio,
-    fitNodeToFirstMedia, importMedia, inheritMedia, measureImage, measureVideo,
-    placeClearBelow, setNodeMedia, slotInView, snapshotMediaKeys, spawnChildNode,
+    addEdge, appendItems, applyNodeRatio, fitNodeToFirstMedia, importMedia,
+    inheritMedia, measureImage, measureVideo, placeClearBelow, snapshotMediaKeys,
   } = mediaApi;
+
+  // ------------------------------------------------------------ 视图与连线手势
+  const viewApi = useGraphView({
+    flow,
+    nodes,
+    addNode,
+    addEdge,
+    inheritMedia,
+    connectSnap,
+    connectStart,
+    justConnected,
+    captureUndo,
+  });
+  const {
+    focusNode, trackConnectPointer, offConnect, offConnectStart, offConnectEnd,
+  } = viewApi;
 
   // ------------------------------------------------------------ 复制 / 粘贴 / 打包
   const clip = useGraphClipboard({
@@ -165,29 +179,32 @@ export function useGraph() {
     nodes,
     edges,
     boxSelectedIds,
-    runStates,
     baseData,
+    spawnPromptNodeAt,
+    placeClearBelow,
+    importMedia,
+    addEdge,
+    inheritMedia,
     captureUndo,
     undo,
     nextNodeSeq,
+    abortPrompt: (...args) => abortPrompt(...args),
+    runStates,
   });
   const {
-    duplicateNode, duplicateNodeCopy, deleteNode, setPastePointer, clearPastePointer,
-    copySelection, pasteClipboard, packSelection, isTypingTarget, isUiSurface,
-    onCopyPasteKey, onDeleteKey, onPackKey, onSystemPaste,
+    isTypingTarget, onCopyPasteKey, onDeleteKey,
   } = clip;
-
 
   // ------------------------------------------------------------ 媒体拖放
   const drag = useGraphMediaDrag({
     flow,
     nodes,
     layoutRevision,
+    appendItems,
     captureUndo,
     isTypingTarget,
   });
   const { mediaDropTarget, mediaDrag, mediaDragOverAgent } = drag;
-
 
   const connectedSources = computed(() => new Set(edges.value.map((edge) => edge.source)));
   const connectedTargets = computed(() => new Set(edges.value.map((edge) => edge.target)));
@@ -260,22 +277,32 @@ export function useGraph() {
   const exec = useGraphExecution({
     flow,
     nodes,
-    runStates,
-    preprocessStates,
     uploadInFlight,
     baseData,
+    nextTitle,
+    uploadFile,
+    itemsFromRefs,
+    measureImage,
+    measureVideo,
+    applyNodeRatio,
+    fitNodeToFirstMedia,
+    appendItems,
+    addEdge,
+    trackConnectPointer,
+    offConnect,
+    offConnectStart,
+    offConnectEnd,
     nextNodeSeq,
     captureUndo,
     onCopyPasteKey,
     onDeleteKey,
+    runStates,
+    preprocessStates,
   });
   const {
-    edgeFlow, toggleEdgeFlow, setRunScope, submitExecution, trackPrompt,
-    restoreRunStates, abortPrompt, markUploading, clearUploading, markWaiting,
-    clearWaiting, nodeBusy, uploadAsset, replaceMediaItem,
-    spawnDetachedNode, spawnMediaNodeAt, spawnItemsNodeAt, cutEdges,
+    submitExecution, trackPrompt, abortPrompt, markUploading, clearUploading,
+    markWaiting, clearWaiting, nodeBusy,
   } = exec;
-
 
   // ------------------------------------------------------------ 预处理
   const pre = useGraphPreprocess({
@@ -283,14 +310,28 @@ export function useGraph() {
     nodes,
     edges,
     layoutRevision,
-    runStates,
-    preprocessStates,
     baseData,
+    nextTitle,
+    waitForUploads,
+    placeClearBelow,
+    addEdge,
+    inheritMedia,
     nextNodeSeq,
     nextEdgeSeq,
+    submitExecution,
+    markUploading,
+    clearUploading,
+    nodeBusy,
+    markWaiting,
+    clearWaiting,
+    trackPrompt,
+    abortPrompt: (...args) => abortPrompt(...args),
+    runStates,
+    preprocessStates,
   });
-  const { runPreprocess, cancelPreprocess, runShotNode, fetchWorkflowFields } = pre;
-
+  const {
+    fetchWorkflowFields,
+  } = pre;
 
   function canvasPoint(clientX, clientY) {
     return flow.screenToFlowCoordinate({ x: clientX, y: clientY });
@@ -324,8 +365,6 @@ export function useGraph() {
     visibleNodeIds,
     viewport,
     layoutRevision,
-    runStates,
-    preprocessStates,
     canvasPoint,
     ensureWorkflows,
   };

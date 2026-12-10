@@ -45,10 +45,10 @@
               class="panel-field-grip"
               draggable="true"
               title="点击定位节点 · 拖动调整顺序"
-              @pointerdown="onFieldGripPointerDown()"
+              @pointerdown="$emit('grip-down')"
               @click="$emit('label-click', field)"
-              @dragstart="onFieldDragStart(field, $event)"
-              @dragend="onFieldDragEnd()"
+              @dragstart="$emit('drag-start', field, $event)"
+              @dragend="$emit('drag-end')"
             >
               <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true">
                 <circle cx="3" cy="2.5" r="0.9" fill="currentColor" />

@@ -22,7 +22,6 @@ export function useGraphClipboard({
   undo,
   nextNodeSeq,
   abortPrompt,
-  focusNode,
 }) {
   // ------------------------------------------------------------ 节点复制
   // 按住 Alt / Option 拖动节点时会拖出一个虚拟副本，松手处才落成真实的兄弟节点，

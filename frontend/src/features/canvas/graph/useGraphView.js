@@ -9,7 +9,6 @@ export function useGraphView({
   addNode,
   addEdge,
   inheritMedia,
-  findNode,
   connectSnap,
   connectStart,
   justConnected,

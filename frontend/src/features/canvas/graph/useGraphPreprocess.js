@@ -14,7 +14,6 @@ export function useGraphPreprocess({
   preprocessStates,
   baseData,
   nextTitle,
-  findNode,
   waitForUploads,
   placeClearBelow,
   addEdge,
