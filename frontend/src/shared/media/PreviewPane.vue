@@ -148,6 +148,9 @@ const props = defineProps({
   // 蒙板强度 1-100：只在蒙板模式生效。它改的是**蒙板本身**的强度——
   // 调到 50% 时应用，原图被蒙住的区域就是 50% 透明，而不是画笔颜色变淡。
   maskOpacity: { type: Number, default: 45 },
+  // 镜像预览：只改显示，不动素材本身（应用后由面板生成新图）
+  flipX: { type: Boolean, default: false },
+  flipY: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["select", "frame", "edit-state", "mask-strength"]);
@@ -175,7 +178,11 @@ function thumbSrc(thumb) {
 const activeIndex = computed(() => props.index);
 
 const imageStyle = computed(() => ({
-  transform: `translate(${pan.value.x}px, ${pan.value.y}px) scale(${zoom.value})`,
+  // 镜像放在缩放后面：绕自身中心翻转，缩放/平移的视觉位置不变
+  transform:
+    `translate(${pan.value.x}px, ${pan.value.y}px) scale(${zoom.value})` +
+    (props.flipX ? " scaleX(-1)" : "") +
+    (props.flipY ? " scaleY(-1)" : ""),
   cursor: zoom.value > 1 ? "grab" : "default",
 }));
 

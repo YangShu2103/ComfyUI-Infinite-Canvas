@@ -8,10 +8,14 @@ export function useGraphMediaDrag({
   nodes,
   layoutRevision,
   appendItems,
+  appendItemsToShot,
   captureUndo,
   isTypingTarget,
 }) {
   const mediaDropTarget = ref("");
+  // 指针当前落在节点内部的哪个热区：{ kind: "pool" | "shot" | "timeline", nodeId, shotId? }
+  // 节点据此点亮对应区域，和原生拖放的 dragover 高亮保持一致
+  const mediaDragZone = ref(null);
   const mediaDrag = ref(null);
   // 修饰键拖素材时指针是否落在对话面板上：面板据此高亮，松手时接走这批素材
   const mediaDragOverAgent = ref(false);
@@ -55,6 +59,21 @@ export function useGraphMediaDrag({
     return "";
   }
 
+  // 节点内部的热区：预处理的分镜素材区 / 暂存池、时间线的素材暂存区。
+  // 落点判断和原生拖放完全一致，直接按元素归属算，不再只认整个节点
+  function mediaDropZoneAt(clientX, clientY) {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (!hit?.closest) return null;
+    const nodeEl = hit.closest(".vue-flow__node");
+    const nodeId = nodeEl?.getAttribute("data-id") || "";
+    if (!nodeId) return null;
+    const shotEl = hit.closest(".pp-shot-media");
+    if (shotEl) return { kind: "shot", nodeId, shotId: shotEl.dataset.shotId || "" };
+    if (hit.closest(".pp-pool")) return { kind: "pool", nodeId };
+    if (hit.closest(".tl-bin")) return { kind: "timeline", nodeId };
+    return null;
+  }
+
   // 按坐标反查节点：多选后 Vue Flow 会在选中区域上盖一层 .vue-flow__nodesselection，
   // 指针落在它上面时拿不到节点元素，只能按节点矩形命中
   function nodeIdAtPoint(clientX, clientY) {
@@ -75,19 +94,24 @@ export function useGraphMediaDrag({
     return hit;
   }
 
-  function onMediaDragMove(event) {
-    const session = mediaDragSession;
-    if (!session) return;
-    if (!session.moved) {
-      if (Math.hypot(event.clientX - session.x, event.clientY - session.y) < 4) return;
-      session.moved = true;
-      mediaDrag.value = { x: event.clientX, y: event.clientY, ...session.ghost };
-    }
-    mediaDrag.value.x = event.clientX;
-    mediaDrag.value.y = event.clientY;
+  // 命中检测比较重（elementFromPoint + 遍历节点矩形），影子跟手只改坐标，
+  // 热区 / 落点每帧最多算一次，避免拖着走的时候掉帧、影子落后于指针
+  let hitFrame = 0;
+  let hitPoint = null;
+  // 指针手势没有原生拖放自带的系统光标，拖动期间给根节点挂一个类，
+  // 由全局样式把光标切成「复制」（箭头带 + 号）
+  function setGhostCursor(on) {
+    document.documentElement.classList.toggle("ic-media-dragging", !!on);
+  }
+
+  function flushHitTest() {
+    hitFrame = 0;
+    const point = hitPoint;
+    if (!point || !mediaDragSession) return;
+    const { x, y } = point;
     // 落在对话面板 / 资产库收藏区上时不算节点落点：它们盖住的节点不该被高亮，
     // 松手也交给各自的面板接走（见 onMediaDragEnd）
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const hit = document.elementFromPoint(x, y);
     const overAgent = !!hit?.closest?.(".agent-panel");
     const overCollect = !!hit?.closest?.(".manage-tree, .manage-grid");
     if (mediaDragOverAgent.value !== overAgent) mediaDragOverAgent.value = overAgent;
@@ -99,31 +123,84 @@ export function useGraphMediaDrag({
       : hit?.closest?.(".manage-grid")
         ? "__grid__"
         : "";
+    const session = mediaDragSession;
     if (session.collectKey !== collectKey) {
       session.collectKey = collectKey;
       window.dispatchEvent(
         new CustomEvent("infinite-canvas:library-collect-hover", { detail: { key: collectKey } })
       );
     }
-    const id = overAgent || overCollect ? "" : mediaDropNodeAt(event.clientX, event.clientY);
+    const id = overAgent || overCollect
+      ? ""
+      : mediaDropNodeAt(x, y) || nodeIdAtPoint(x, y);
     if (mediaDropTarget.value !== id) mediaDropTarget.value = id;
+    // 节点内部热区只在切换时写一次，避免每帧都触发节点重渲染
+    const zone = overAgent || overCollect ? null : mediaDropZoneAt(x, y);
+    const zoneKey = zone ? `${zone.kind}:${zone.nodeId}:${zone.shotId || ""}` : "";
+    if (session.zoneKey !== zoneKey) {
+      session.zoneKey = zoneKey;
+      mediaDragZone.value = zone;
+    }
   }
 
-  function onMediaDragEnd() {
+  function onMediaDragMove(event) {
+    const session = mediaDragSession;
+    if (!session) return;
+    if (!session.moved) {
+      if (Math.hypot(event.clientX - session.x, event.clientY - session.y) < 4) return;
+      session.moved = true;
+      mediaDrag.value = { x: event.clientX, y: event.clientY, ...session.ghost };
+      setGhostCursor(true);
+    }
+    mediaDrag.value.x = event.clientX;
+    mediaDrag.value.y = event.clientY;
+    hitPoint = { x: event.clientX, y: event.clientY };
+    if (!hitFrame) hitFrame = requestAnimationFrame(flushHitTest);
+  }
+
+  function onMediaDragEnd(event) {
     const session = mediaDragSession;
     mediaDragSession = null;
     window.removeEventListener("pointermove", onMediaDragMove, true);
     window.removeEventListener("pointerup", onMediaDragEnd, true);
-    const dropId = mediaDropTarget.value;
-    const overAgent = mediaDragOverAgent.value;
-    const pos = mediaDrag.value ? { x: mediaDrag.value.x, y: mediaDrag.value.y } : null;
+    if (hitFrame) {
+      cancelAnimationFrame(hitFrame);
+      hitFrame = 0;
+    }
+    hitPoint = null;
+    setGhostCursor(false);
+    let dropId = mediaDropTarget.value;
+    let zone = mediaDragZone.value;
+    let overAgent = mediaDragOverAgent.value;
+    let collectKey = session?.collectKey || "";
+    let pos = mediaDrag.value ? { x: mediaDrag.value.x, y: mediaDrag.value.y } : null;
+    // 以松手位置为准重新判定落点：最后一次 pointermove 可能还在区域外，
+    // 原生拖放的 drop 也是按松手位置算的
+    if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
+      pos = { x: event.clientX, y: event.clientY };
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      overAgent = !!hit?.closest?.(".agent-panel");
+      const overCollect = !!hit?.closest?.(".manage-tree, .manage-grid");
+      dropId = overAgent || overCollect
+        ? ""
+        : mediaDropNodeAt(event.clientX, event.clientY) ||
+          nodeIdAtPoint(event.clientX, event.clientY);
+      zone = overAgent || overCollect ? null : mediaDropZoneAt(event.clientX, event.clientY);
+      const rowEl = hit?.closest?.(".tree-row");
+      collectKey = rowEl
+        ? rowEl.dataset.rowPath || ""
+        : hit?.closest?.(".manage-grid")
+          ? "__grid__"
+          : "";
+    }
     // 手势结束：把分类高亮撤掉
-    if (session?.collectKey) {
+    if (collectKey) {
       window.dispatchEvent(
         new CustomEvent("infinite-canvas:library-collect-hover", { detail: { key: "" } })
       );
     }
     mediaDropTarget.value = "";
+    mediaDragZone.value = null;
     mediaDragOverAgent.value = false;
     mediaDrag.value = null;
     if (!session?.moved || !pos) return;
@@ -145,6 +222,12 @@ export function useGraphMediaDrag({
       return;
     }
     if (!dropId) return;
+    // 落在预处理分镜素材区：直接进这个分镜，和从资产库 / 系统文件拖进分镜一致
+    if (zone?.kind === "shot" && zone.shotId) {
+      captureUndo(true);
+      appendItemsToShot(zone.nodeId, zone.shotId, session.items);
+      return;
+    }
     const targetNode = nodes.value.find((node) => node.id === dropId);
     if (!targetNode) return;
     const existing = new Set(
@@ -226,7 +309,10 @@ export function useGraphMediaDrag({
       }
     }
     if (!items.length) return;
-    const first = items[0];
+    // 影子最多取前三张缩略图，和资产库多图拖拽保持同一套观感
+    const thumbs = items.slice(0, 3).map((item) =>
+      item.thumbUrl || (item.kind === "video" ? "" : item.url || "")
+    );
     mediaDragSession = {
       x: event.clientX,
       y: event.clientY,
@@ -234,7 +320,7 @@ export function useGraphMediaDrag({
       moved: false,
       ghost: {
         count: items.length,
-        thumb: first.thumbUrl || first.url || "",
+        thumbs,
       },
     };
     window.addEventListener("pointermove", onMediaDragMove, true);
@@ -272,7 +358,9 @@ export function useGraphMediaDrag({
   onScopeDispose(() => {
     offNodeDragStart();
     offNodeDragStop();
+    if (hitFrame) cancelAnimationFrame(hitFrame);
+    setGhostCursor(false);
   });
 
-  return { mediaDropTarget, mediaDrag, mediaDragOverAgent, setNodesDraggable };
+  return { mediaDropTarget, mediaDragZone, mediaDrag, mediaDragOverAgent, setNodesDraggable };
 }

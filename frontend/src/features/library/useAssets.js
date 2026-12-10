@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { FILE_ASSET_DRAG_TYPE } from "../../shared/assetDrag.js";
+import { setDragPreview } from "../../shared/dragPreview.js";
 import { closePreview } from "./useAssetPreview.js";
 import { fetchAssets as fetchAssetsApi } from "./api.js";
 
@@ -232,79 +233,16 @@ export function onAssetDragStart(event, file) {
       }))
     )
   );
-  if (picked.length > 1) setDragStack(event, picked, file);
-}
-
-// 多选拖拽：把前几张素材的格子克隆出来叠成一小摞（图片、视频、音频各自保留原本的缩略图 / 角标），
-// 右下角再标一下总张数
-function setDragStack(event, files, dragged) {
+  // 单张 / 多张都走同一套堆叠影像：多选时把前几张格子克隆出来叠成一摞
   const cell = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   if (!cell) return;
-  const rect = cell.getBoundingClientRect();
-  const size = Math.max(64, Math.min(120, rect.width || 96));
-  const gap = 7;
-
-  const wrapper = document.createElement("div");
-  wrapper.style.cssText = [
-    "position:fixed",
-    "top:-1000px",
-    "left:-1000px",
-    `width:${size + gap * 2}px`,
-    `height:${size + gap * 2}px`,
-    "pointer-events:none",
-  ].join(";");
-
   const cells = [...(cell.parentElement?.querySelectorAll(".asset-cell") || [])];
-  const draggedKey = assetKey(dragged);
+  const draggedKey = assetKey(file);
   // 先画另外几层，最后画当前拖的这张，保证它在最上面
-  const others = files.filter((item) => assetKey(item) !== draggedKey).slice(0, 2);
-  const layers = [...others, dragged];
-
-  layers.forEach((file, i) => {
-    const source =
-      cells.find((el) => el.dataset.key === assetKey(file)) || (file === dragged ? cell : null);
-    if (!source) return;
-    const clone = source.cloneNode(true);
-    clone.classList.remove("is-selected");
-    // 拖拽影像要立刻截图，缩略图强制同步解码，避免叠出来的是空白块
-    clone.querySelectorAll("img").forEach((img) => {
-      img.loading = "eager";
-      img.decoding = "sync";
-    });
-    clone.style.cssText = [
-      "position:absolute",
-      `left:${i * gap}px`,
-      `top:${i * gap}px`,
-      `width:${size}px`,
-      `height:${size}px`,
-      "margin:0",
-      "padding-top:0",
-      "border-radius:10px",
-      "box-shadow:0 6px 18px rgba(0,0,0,.35)",
-    ].join(";");
-    wrapper.appendChild(clone);
-  });
-
-  const count = document.createElement("div");
-  count.textContent = String(files.length);
-  count.style.cssText = [
-    "position:absolute",
-    `right:0`,
-    `bottom:0`,
-    "min-width:20px",
-    "height:20px",
-    "padding:0 5px",
-    "border-radius:999px",
-    "background:var(--c-accent)",
-    "color:var(--c-on-accent)",
-    "font-size:11px",
-    "font-weight:600",
-    "line-height:20px",
-    "text-align:center",
-  ].join(";");
-  wrapper.appendChild(count);
-
-  document.body.appendChild(wrapper);
-  event.dataTransfer.setDragImage(wrapper, size / 2, size / 2);
-  setTimeout(() => wrapper.remove(), 0);
+  const others = picked.filter((item) => assetKey(item) !== draggedKey).slice(0, 2);
+  const layers = [
+    ...others.map((item) => cells.find((el) => el.dataset.key === assetKey(item))),
+    cell,
+  ];
+  setDragPreview(event, layers, { count: picked.length });
 }

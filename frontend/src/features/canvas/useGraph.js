@@ -153,7 +153,7 @@ export function useGraph() {
     captureUndo,
   });
   const {
-    addEdge, appendItems, applyNodeRatio, fitNodeToFirstMedia, importMedia,
+    addEdge, appendItems, appendItemsToShot, applyNodeRatio, fitNodeToFirstMedia, importMedia,
     inheritMedia, measureImage, measureVideo, placeClearBelow, snapshotMediaKeys,
   } = mediaApi;
 
@@ -201,10 +201,11 @@ export function useGraph() {
     nodes,
     layoutRevision,
     appendItems,
+    appendItemsToShot,
     captureUndo,
     isTypingTarget,
   });
-  const { mediaDropTarget, mediaDrag, mediaDragOverAgent } = drag;
+  const { mediaDropTarget, mediaDrag, mediaDragOverAgent, mediaDragZone } = drag;
 
   const connectedSources = computed(() => new Set(edges.value.map((edge) => edge.source)));
   const connectedTargets = computed(() => new Set(edges.value.map((edge) => edge.target)));

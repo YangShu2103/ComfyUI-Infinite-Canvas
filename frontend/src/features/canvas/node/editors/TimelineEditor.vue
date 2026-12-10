@@ -82,6 +82,7 @@
     <TimelineBin
       :items="binItems"
       :fps="fps"
+      :drop-hot="binHot"
       :is-own="isOwnBin"
       :thumb-of="binImage"
       :label-of="kindLabel"
@@ -234,6 +235,12 @@ const fps = computed(() => Math.max(1, Math.round(Number(tl.value.fps) || 30)));
 
 // 画布缩放系数：节点内部的像素要换算成屏幕像素，否则拖动和点击会按比例偏移
 const viewScale = computed(() => Number(graph?.viewport?.value?.zoom) || 1);
+
+// Shift 拖素材时指针落在本节点的素材暂存区：和原生拖放一样点亮热区
+const binHot = computed(() => {
+  const zone = graph?.mediaDragZone?.value;
+  return !!zone && zone.kind === "timeline" && zone.nodeId === props.nodeId;
+});
 
 // 轨道高度：默认 46px，拖下边缘只能往高里调，高度存在轨迹对象上跟着画布一起存盘
 const TRACK_MIN_H = 46;

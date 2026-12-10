@@ -103,7 +103,7 @@ export const SHORTCUT_GROUPS = [
     id: "edit",
     scope: "editor",
     label: "预览图编辑",
-    hint: "全屏预览里点「编辑」后生效",
+    hint: "全屏预览里点「绘制」后生效",
     items: [
       { id: "edit.brush", combos: [["B"]], label: "画笔" },
       { id: "edit.eraser", combos: [["E"]], label: "橡皮" },

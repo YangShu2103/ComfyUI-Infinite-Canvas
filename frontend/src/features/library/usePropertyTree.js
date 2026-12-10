@@ -2,6 +2,7 @@ import { computed, ref } from "vue";
 import { toast } from "../../shared/useToast.js";
 import { confirm, prompt } from "../../shared/confirm.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../shared/assetDrag.js";
+import { setDragPreview } from "../../shared/dragPreview.js";
 import { closePreview } from "./useAssetPreview.js";
 import {
   fetchPropertyAssets,
@@ -511,6 +512,7 @@ export function onPropertyDragStart(event, file) {
       },
     ])
   );
+  setDragPreview(event, [event.currentTarget]);
 }
 
 // 收藏素材的右键菜单（重命名 / 删除）

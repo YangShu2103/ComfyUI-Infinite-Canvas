@@ -126,7 +126,7 @@
 </template>
 
 <script setup>
-import { inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   currentId,
   messages,
@@ -538,11 +538,20 @@ function stopStream() {
 // 「回到底部」按钮：离开底部才出现。阈值比轮次高亮的 12px 松一点，
 // 免得滚到离底还有十几像素时按钮还在闪
 const atBottom = ref(true);
+// 上一次滚动事件里的位置：用来区分「用户往上翻」和「内容变高把底部顶下去」。
+// 流式文本是每帧长高的，滚动事件又是异步派发的：拿当前几何算「离底还有多少」，
+// 会把刚被内容撑开的一瞬间误判成用户离开了底部，之后再加载图片就不跟了
+let lastScrollTop = 0;
+
+function isNearBottom(body) {
+  return body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+}
 
 function updateAtBottom() {
   const body = bodyEl.value;
   if (!body) return;
-  atBottom.value = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+  atBottom.value = isNearBottom(body);
+  lastScrollTop = body.scrollTop;
 }
 
 function jumpToBottom() {
@@ -560,9 +569,45 @@ function scrollToEnd() {
   updateAtBottom();
 }
 
+// 消息里的图片 / 视频是异步解码的：滚到底的那一刻它们还没有真实高度，
+// 加载完会把最后一屏重新顶出可视区。所以常驻盯着每条消息的高度：
+// 只要用户还停在底部就把滚动位置重新拉到底；用户自己往上翻（atBottom 为假）就不再跟。
+let bodyObserver = null;
+
+function observeMessageHeights() {
+  const body = bodyEl.value;
+  if (!body || typeof ResizeObserver === "undefined") return;
+  if (!bodyObserver) {
+    bodyObserver = new ResizeObserver(() => {
+      if (!atBottom.value) return;
+      const el = bodyEl.value;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }
+  // 消息增删后重新挂一遍：v-for 按 index 复用节点，旧的观察对象要清掉
+  bodyObserver.disconnect();
+  for (const el of body.children) bodyObserver.observe(el);
+}
+
+// 新增消息 / 切换会话后节点数变了，补挂观察
+watch(
+  () => messages.value.length,
+  () => nextTick(observeMessageHeights)
+);
+
 // 消息区滚动：贴底按钮这边算，右侧圆点的高亮归 TurnRail（滚动按帧节流都在那边）
 function onBodyScroll() {
-  updateAtBottom();
+  const body = bodyEl.value;
+  if (body) {
+    const top = body.scrollTop;
+    if (isNearBottom(body)) {
+      atBottom.value = true;
+    } else if (top < lastScrollTop - 2) {
+      // 只有位置真的往后退了才算用户上翻；内容变高导致的离底变远不算
+      atBottom.value = false;
+    }
+    lastScrollTop = top;
+  }
   railRef.value?.handleScroll();
 }
 
@@ -570,23 +615,33 @@ onMounted(() => {
   window.addEventListener("keydown", onEsc, true);
   // 先拉模型配置和技能列表再拉会话：switchSession 恢复会话绑定的模型 / 技能时
   // 需要知道有哪些连接、哪些技能
-  loadAgentConfig().then(() => loadSkills()).then(() => loadSessions()).then(() => {
+  loadAgentConfig().then(() => loadSkills()).then(() => loadSessions()).then(async () => {
     // 内存里已经有对话就别再回拉：面板收起是卸载组件，重开时如果无脑 switchSession，
     // 它会 abort 掉进行中的请求、再用服务端历史盖掉内存里的实时消息（服务端这时还没存
     // 这一轮）。只有「刷新后第一次打开」（messages 为空）才需要从服务端恢复
     if (messages.value.length) {
-      nextTick(scrollToEnd);
+      nextTick(() => {
+        scrollToEnd();
+        observeMessageHeights();
+      });
       return;
     }
     // 刷新后接着上次会话：loadSessions 已经把 currentId 填好了，这里必须强制拉一次消息，
     // 否则 switchSession 会认为「就是当前会话」直接返回，面板永远是空的
-    if (currentId.value) switchSession(currentId.value, true);
-    nextTick(scrollToEnd);
+    // 必须等历史消息真正拉回来再滚，否则 nextTick 时列表还是空的，滚了个寂寞
+    if (currentId.value) await switchSession(currentId.value, true);
+    nextTick(() => {
+      scrollToEnd();
+      // 滚完之后还要等图片 / 视频加载出真实高度，交给常驻观察器继续贴底
+      observeMessageHeights();
+    });
   });
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEsc, true);
+  bodyObserver?.disconnect();
+  bodyObserver = null;
 });
 
 function onEsc(event) {

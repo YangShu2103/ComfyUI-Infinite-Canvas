@@ -1,6 +1,12 @@
 <template>
   <!-- 素材暂存池 -->
-  <div class="tl-bin nodrag">
+  <div
+    class="tl-bin nodrag"
+    :class="{ 'is-drop': dropHot || hot }"
+    @dragover.prevent="hot = true"
+    @dragleave="onDragLeave"
+    @drop="hot = false"
+  >
     <div class="tl-bin-scroll">
       <div
         v-for="item in items"
@@ -122,6 +128,8 @@ const props = defineProps({
   labelOf: { type: Function, required: true },
   // 素材时长（秒），没探测出来时为 0
   durationOf: { type: Function, required: true },
+  // 指针拖拽停在暂存区上时点亮（原生拖放 / Shift 手势共用）
+  dropHot: { type: Boolean, default: false },
 });
 
 // 拖拽的落点判断在父级：这里只负责影子跟随，并把坐标交出去
@@ -129,6 +137,13 @@ const emit = defineEmits(["add", "remove", "files", "drag-start", "drag-move", "
 
 const fileEl = ref(null);
 const ghost = ref(null);
+// 原生拖放（资产库 / 系统文件）停在暂存区上时点亮；Shift 手势走 dropHot
+const hot = ref(false);
+
+function onDragLeave(event) {
+  if (event.currentTarget?.contains?.(event.relatedTarget)) return;
+  hot.value = false;
+}
 
 const PREVIEW_MAX_W = 360;
 const PREVIEW_MAX_H = 520;
@@ -238,6 +253,12 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: var(--c-surface-2);
   overflow: hidden;
+}
+
+/* 拖拽进入暂存区：和预处理节点的暂存池同一套高亮 */
+.tl-bin.is-drop {
+  border-color: var(--c-accent);
+  background: var(--c-accent-weak);
 }
 
 .tl-bin-scroll {

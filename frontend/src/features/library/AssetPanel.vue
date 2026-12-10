@@ -298,7 +298,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import "./styles/dock-shared.css";
 import { openDialog } from "../../shared/dialogState.js";
 import { toast } from "../../shared/useToast.js";
@@ -346,6 +346,8 @@ import {
   onGridDragLeave,
   onGridDragOver,
   onGridDrop,
+  onLibraryCollect,
+  onLibraryCollectHover,
   onPropertyDragStart,
   openFileMenu,
   propAssets,
@@ -468,6 +470,14 @@ onMounted(() => {
   currentCanvasId.value = readCanvasId();
   reloadAssets();
   loadPropertyTree();
+  // Shift 拖节点素材走指针手势，没有 HTML5 的 dragover/drop，靠 useGraph 派发的窗口事件定位落点
+  window.addEventListener("infinite-canvas:library-collect-hover", onLibraryCollectHover);
+  window.addEventListener("infinite-canvas:library-collect", onLibraryCollect);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("infinite-canvas:library-collect-hover", onLibraryCollectHover);
+  window.removeEventListener("infinite-canvas:library-collect", onLibraryCollect);
 });
 
 watch([kind, category], () => reloadAssets());

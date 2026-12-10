@@ -2,6 +2,11 @@
   <div class="editor">
     <!-- 参数控件挂到右侧控制列 -->
     <Teleport v-if="controlsEl" :to="controlsEl">
+      <select v-model="ratioKey" class="ratio-select" @change="applyRatio">
+        <option v-for="option in ratioOptions" :key="option.key" :value="option.key">
+          {{ option.label }}
+        </option>
+      </select>
       <span class="editor-size">{{ sizeText }}</span>
       <span class="editor-tip">拖动边框调整画布范围，拖动画面移动图像位置；按住 Alt/Option 拖动可左右、上下对称扩边</span>
     </Teleport>
@@ -53,12 +58,31 @@ const natural = reactive({ w: 0, h: 0 });
 // 画布框（图像坐标系）：允许超出图像，白色部分就是扩图区域
 const frame = reactive({ x: 0, y: 0, w: 0, h: 0 });
 const scale = ref(1);
+const ratioKey = ref("free");
 let dragState = null;
 let observer = null;
 
 const MIN_SIZE = 64;
 const MAX_SIZE = 4096;
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+// 和裁切保持一致的比例选项；「自由扩图」时不锁比例
+const ratioOptions = [
+  { key: "free", label: "自由扩图" },
+  { key: "original", label: "原图比例" },
+  { key: "1:1", label: "1:1" },
+  { key: "4:3", label: "4:3" },
+  { key: "3:4", label: "3:4" },
+  { key: "16:9", label: "16:9" },
+  { key: "9:16", label: "9:16" },
+];
+
+const activeRatio = computed(() => {
+  if (ratioKey.value === "free") return 0;
+  if (ratioKey.value === "original") return natural.w / (natural.h || 1);
+  const [a, b] = ratioKey.value.split(":").map(Number);
+  return a / b;
+});
 
 const ready = computed(() => natural.w > 0 && frame.w > 0 && scale.value > 0);
 
@@ -77,6 +101,37 @@ const imageStyle = computed(() => ({
 const sizeText = computed(() =>
   ready.value ? `${Math.round(frame.w)} × ${Math.round(frame.h)}` : ""
 );
+
+/** 按比例缩放宽高，让结果落在 MIN_SIZE ~ MAX_SIZE 内（比例不变） */
+function fitSize(w, h) {
+  const maxFactor = Math.min(1, MAX_SIZE / w, MAX_SIZE / h);
+  w *= maxFactor;
+  h *= maxFactor;
+  const minFactor = Math.max(1, MIN_SIZE / w, MIN_SIZE / h);
+  return { w: w * minFactor, h: h * minFactor };
+}
+
+/** 切换比例：把「当前画布 + 原图」的并集补齐成目标比例，只加边不切图 */
+function applyRatio() {
+  const ratio = activeRatio.value;
+  if (!ratio || !ready.value) return;
+  const left = Math.min(0, frame.x);
+  const top = Math.min(0, frame.y);
+  const right = Math.max(natural.w, frame.x + frame.w);
+  const bottom = Math.max(natural.h, frame.y + frame.h);
+  const cx = (left + right) / 2;
+  const cy = (top + bottom) / 2;
+  let w = right - left;
+  let h = bottom - top;
+  if (w / h > ratio) h = w / ratio;
+  else w = h * ratio;
+  ({ w, h } = fitSize(w, h));
+  frame.w = w;
+  frame.h = h;
+  frame.x = cx - w / 2;
+  frame.y = cy - h / 2;
+  measure();
+}
 
 function measure() {
   if (!stageEl.value || !frame.w) return;
@@ -99,6 +154,8 @@ async function load() {
     frame.w = natural.w;
     frame.h = natural.h;
     measure();
+    // 换图时保留当前比例选择，重新贴一次比例
+    if (ratioKey.value !== "free") applyRatio();
   } catch (error) {
     console.warn("[Infinite-Canvas] 扩图素材加载失败", error);
   }
@@ -131,6 +188,7 @@ function startResize(event, handle) {
     sx: event.clientX,
     sy: event.clientY,
     start: { ...frame },
+    ratio: activeRatio.value,
   };
   listen();
 }
@@ -205,6 +263,40 @@ function onPointerMove(event) {
     }
   }
 
+  // 比例锁定：按拖动的边/角决定驱动方向，另一条边按比例补齐后贴回锚点
+  if (dragState.ratio) {
+    const ratio = dragState.ratio;
+    const corner =
+      (handle.includes("w") || handle.includes("e")) && (handle.includes("n") || handle.includes("s"));
+    if (corner) {
+      if (w / ratio >= h) h = w / ratio;
+      else w = h * ratio;
+    } else if (handle.includes("w") || handle.includes("e")) {
+      h = w / ratio;
+    } else {
+      w = h * ratio;
+    }
+    ({ w, h } = fitSize(w, h));
+
+    const startCx = start.x + start.w / 2;
+    const startCy = start.y + start.h / 2;
+    if (symmetric) {
+      x = startCx - w / 2;
+      y = startCy - h / 2;
+    } else {
+      x = handle.includes("w")
+        ? start.x + start.w - w
+        : handle.includes("e")
+          ? start.x
+          : startCx - w / 2;
+      y = handle.includes("n")
+        ? start.y + start.h - h
+        : handle.includes("s")
+          ? start.y
+          : startCy - h / 2;
+    }
+  }
+
   frame.x = x;
   frame.y = y;
   frame.w = w;
@@ -265,6 +357,19 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   min-height: 0;
+}
+
+/* 下拉框铺满右侧控制列（和裁切一致） */
+.ratio-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 8px;
+  background: var(--c-surface-3);
+  color: var(--c-text);
+  font-size: 12px;
+  outline: none;
 }
 
 .editor-size {

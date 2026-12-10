@@ -214,6 +214,26 @@ export function useGraphMedia({
     return true;
   }
 
+  // 把已构造好的媒体项直接放进预处理节点的某个分镜（Shift 拖手势力走这里）；
+  // 和拖文件进分镜保持一致：分镜内同名不重复，同时往暂存池补一份方便复用
+  function appendItemsToShot(preprocessId, shotId, items) {
+    if (!items || !items.length) return false;
+    const node = flow.findNode(preprocessId) || nodes.value.find((item) => item.id === preprocessId);
+    if (!node || node.type !== "preprocess") return false;
+    const shot = (node.data.shots || []).find((item) => item.id === shotId);
+    if (!shot) return false;
+    const added = uniqueByName(shot.media, items);
+    if (!added.length) return false;
+    const poolAdds = uniqueByName(node.data.pool, added);
+    node.data.pool = [...(node.data.pool || []), ...poolAdds];
+    node.data.shots = (node.data.shots || []).map((entry) =>
+      entry.id === shotId
+        ? { ...entry, media: [...(entry.media || []), ...added], locked: false }
+        : entry
+    );
+    return true;
+  }
+
   // 把系统文件直接拖进预处理节点的某个分镜：先放本地占位卡片，再后台上传；
   // 同名文件不重复加，同时往暂存池补一份，方便复用
   function appendFilesToShot(preprocessId, shotId, files) {
@@ -519,7 +539,7 @@ export function useGraphMedia({
   });
 
   return {
-    addEdge, appendFilesToShot, appendItems, appendMedia, applyNodeRatio, fitNodeToFirstMedia,
+    addEdge, appendFilesToShot, appendItems, appendItemsToShot, appendMedia, applyNodeRatio, fitNodeToFirstMedia,
     importMedia, inheritMedia, measureImage, measureVideo, placeClearBelow, setNodeMedia,
     slotInView, snapshotMediaKeys, spawnChildNode,
   };

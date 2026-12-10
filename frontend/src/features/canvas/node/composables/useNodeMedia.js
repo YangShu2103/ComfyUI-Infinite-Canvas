@@ -2,6 +2,7 @@
 // 删除单张素材、空节点上传入口。拖动排序只在本节点内生效。
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { FILE_ASSET_DRAG_TYPE } from "../../../../shared/assetDrag.js";
+import { setDragPreview } from "../../../../shared/dragPreview.js";
 import { gestureHeld } from "../../../../shared/keyboard/keymap.js";
 
 const ASSET_DRAG_TYPE = "application/x-infinite-canvas-asset";
@@ -199,6 +200,7 @@ export function useNodeMedia({ props, graph }) {
     event.dataTransfer.effectAllowed = "copyMove";
     // 部分浏览器需要写入数据才会真正开始拖拽
     event.dataTransfer.setData("text/plain", String(entry.i));
+    setDragPreview(event, [event.currentTarget]);
     // 自己的素材可以拖出媒体条：落在画布空白处会新建一个节点，
     // 落在资产库的分类上会被收藏（那边认的是资产库那套引用载荷）
     if (entry.group === "own") {

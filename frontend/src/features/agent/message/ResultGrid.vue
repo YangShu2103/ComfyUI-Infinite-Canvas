@@ -81,6 +81,7 @@
 
 <script setup>
 import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
+import { setDragPreview } from "../../../shared/dragPreview.js";
 import { useAgentTools } from "../useAgentTools.js";
 import { openPreview } from "../useAgentPreview.js";
 
@@ -104,15 +105,13 @@ function onItemDragStart(event, res, index) {
       { filename: ref.filename, subfolder: ref.subfolder || "", type: ref.type || "output" },
     ])
   );
-  // 用格子本身当拖拽影子：默认的"网页链接"样式看不出拖的是哪张图
-  const cell = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-  if (!cell) return;
-  const rect = cell.getBoundingClientRect();
-  event.dataTransfer.setDragImage(
-    cell,
-    Math.min(rect.width / 2, 56),
-    Math.min(rect.height / 2, 42)
-  );
+  // 和其他素材入口共用同一套堆叠影像；图片 / 视频用缩略图，音频等仍克隆格子显示名称
+  const item = res.items?.[index];
+  const layer =
+    item && (item.kind === "image" || item.kind === "video")
+      ? item.thumbUrl || event.currentTarget
+      : event.currentTarget;
+  setDragPreview(event, [layer]);
 }
 </script>
 

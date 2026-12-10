@@ -100,7 +100,7 @@
                 </button>
               </div>
 
-              <!-- 编辑：在预览图上直接涂抹 -->
+              <!-- 绘制：在预览图上直接涂抹 -->
               <button
                 v-if="mode === 'preview' && isImage"
                 class="side-action side-edit"
@@ -118,7 +118,7 @@
                     stroke-linejoin="round"
                   />
                 </svg>
-                <span>{{ editing ? "退出编辑" : "编辑" }}</span>
+                <span>{{ editing ? "退出绘制" : "绘制" }}</span>
               </button>
 
               <!-- 蒙板操作：进入蒙板模式后在右侧提供显示/隐藏与反相 -->
@@ -185,8 +185,66 @@
                 <span>{{ comparing ? "退出对比" : "对比" }}</span>
               </button>
 
-              <!-- 预览工具：全屏 + 视频截帧，固定在工具栏底部 -->
+              <!-- 预览工具：镜像 + 全屏 + 视频截帧，固定在工具栏底部 -->
               <div v-if="mode === 'preview'" class="side-extra">
+                <!-- 镜像：先只翻转预览，点右下角「应用」才生成新图（绘制中隐藏，避免和未应用的笔迹打架） -->
+                <template v-if="isImage && !editing">
+                  <button
+                    class="side-action"
+                    :class="{ 'is-active': mirrorH }"
+                    type="button"
+                    :disabled="mirrorBusy"
+                    title="水平镜像（再次点击取消）"
+                    @click="toggleMirror('horizontal')"
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                      <path
+                        d="M12 3v18"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-dasharray="2 2.5"
+                        stroke-linecap="round"
+                      />
+                      <path
+                        d="M8 7L4 12l4 5V7zM16 7l4 5-4 5V7z"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>水平镜像</span>
+                  </button>
+                  <button
+                    class="side-action"
+                    :class="{ 'is-active': mirrorV }"
+                    type="button"
+                    :disabled="mirrorBusy"
+                    title="垂直镜像（再次点击取消）"
+                    @click="toggleMirror('vertical')"
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                      <path
+                        d="M3 12h18"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-dasharray="2 2.5"
+                        stroke-linecap="round"
+                      />
+                      <path
+                        d="M7 8l5-4 5 4H7zM7 16l5 4 5-4H7z"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>垂直镜像</span>
+                  </button>
+                </template>
+
                 <button class="side-action" type="button" @click="previewRef?.toggleFullscreen()">
                   <svg v-if="previewFullscreen" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
                     <path
@@ -248,7 +306,7 @@
             <div
               ref="applyEl"
               class="side-apply"
-              :class="{ 'is-hidden': mode === 'preview' && !editing }"
+              :class="{ 'is-hidden': mode === 'preview' && !editing && !mirrorPending }"
             >
               <button
                 v-if="mode === 'preview' && editing"
@@ -258,6 +316,15 @@
                 @click="applyEdit"
               >
                 应用
+              </button>
+              <button
+                v-if="mode === 'preview' && !editing && mirrorPending"
+                class="apply-btn"
+                type="button"
+                :disabled="mirrorBusy"
+                @click="applyMirror"
+              >
+                {{ mirrorBusy ? "处理中…" : "应用" }}
               </button>
             </div>
           </aside>
@@ -404,6 +471,8 @@
                   :index="index"
                   :upstream="upstreamFirst"
                   :comparing="comparing"
+                  :flip-x="mirrorH"
+                  :flip-y="mirrorV"
                   :text="resultText"
                   :editing="editing"
                   :tool="editTool"
@@ -463,7 +532,7 @@
 
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
-import { baseName } from "../../../shared/utils/image.js";
+import { baseName, canvasToBlob, loadImage } from "../../../shared/utils/image.js";
 import PreviewPane from "../../../shared/media/PreviewPane.vue";
 import CropEditor from "./editors/CropEditor.vue";
 import ExpandEditor from "./editors/ExpandEditor.vue";
@@ -498,6 +567,8 @@ watch(previewFullscreen, (on) => {
   closePanel();
 });
 const previewBusy = computed(() => !!previewRef.value?.exporting);
+// 镜像是一次性图片操作：正在读图/上传时禁掉两个按钮，避免连点重复生成
+const mirrorBusy = ref(false);
 const previewIsVideo = computed(() => current.value?.kind === "video");
 // 蒙板状态由 PreviewPane 持有，右侧按钮通过 ref 读取/操作
 const previewMaskVisible = computed(() => previewRef.value?.maskVisible !== false);
@@ -569,6 +640,12 @@ const resultText = computed(() => {
 // 对比：自身与上游都有素材，第一条类型一致（只支持图片/视频），
 // 且当前预览的必须是第一个素材
 const comparing = ref(false);
+// 镜像预览：两个轴独立开关，点右下角「应用」才真正生成新图
+const mirrorH = ref(false);
+const mirrorV = ref(false);
+const mirrorPending = computed(() => mirrorH.value || mirrorV.value);
+// 换一张素材就丢掉没应用的镜像，避免「翻着上一张、回过去应用」的错位
+watch(() => props.index, resetMirror);
 const upstreamFirst = computed(() => props.inputMedia[0] || null);
 const canCompare = computed(() => {
   const own = props.media[0];
@@ -588,6 +665,8 @@ watch(
 
 function toggleCompare() {
   if (!canCompare.value) return;
+  // 对比是「原样」视图，开着镜像时先丢掉未应用的翻转
+  if (!comparing.value) resetMirror();
   comparing.value = !comparing.value;
 }
 
@@ -627,6 +706,8 @@ function onEditState(state) {
 function toggleEdit() {
   if (!isImage.value) return;
   if (!editing.value) comparing.value = false;
+  // 进出绘制前丢掉没应用的镜像，避免笔迹画在翻转后的底图上
+  resetMirror();
   editing.value = !editing.value;
 }
 
@@ -954,6 +1035,7 @@ function trigger(action) {
   panelOpen.value = true;
   showContent.value = false;
   fullscreenOnly.value = false;
+  resetMirror();
   mode.value = action.mode || "preview";
   // 每次从图标进入宫格都先落在「分割」
   if (action.key === "grid") gridMode.value = "split";
@@ -977,6 +1059,7 @@ function closePanel() {
   showContent.value = false;
   comparing.value = false;
   editing.value = false;
+  resetMirror();
   fullscreenOnly.value = false;
   mode.value = "preview";
 }
@@ -987,6 +1070,7 @@ function openPreviewPanel() {
   showContent.value = false;
   comparing.value = false;
   editing.value = false;
+  resetMirror();
   fullscreenOnly.value = true;
   mode.value = "preview";
   nextTick(() => {
@@ -1038,6 +1122,51 @@ async function downloadAll() {
     saveBlob(await response.blob(), `${props.label || "assets"}.zip`);
   } catch (error) {
     console.warn("[Infinite-Canvas] 打包失败", error);
+  }
+}
+
+// 镜像：水平 / 垂直分别开关，只在预览上翻转，点「应用」才生成新图覆盖素材
+function toggleMirror(axis) {
+  if (mirrorBusy.value) return;
+  // 对比视图里翻转会误导，先退出对比
+  comparing.value = false;
+  if (axis === "horizontal") mirrorH.value = !mirrorH.value;
+  else mirrorV.value = !mirrorV.value;
+}
+
+function resetMirror() {
+  mirrorH.value = false;
+  mirrorV.value = false;
+}
+
+async function applyMirror() {
+  const item = current.value;
+  if (!item || item.kind !== "image" || mirrorBusy.value) return;
+  const flipH = mirrorH.value;
+  const flipV = mirrorV.value;
+  if (!flipH && !flipV) return;
+  mirrorBusy.value = true;
+  try {
+    const image = await loadImage(item.url);
+    const w = image.naturalWidth;
+    const h = image.naturalHeight;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext("2d");
+    context.translate(flipH ? w : 0, flipV ? h : 0);
+    context.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+    context.drawImage(image, 0, 0);
+    const blob = await canvasToBlob(canvas);
+    const suffix = flipH && flipV ? "flip-hv" : flipH ? "flip-h" : "flip-v";
+    const uploaded = await graph.uploadAsset(blob, `${baseName(item.name)}-${suffix}.png`);
+    if (uploaded) graph.replaceMediaItem(props.nodeId, props.index, uploaded);
+    resetMirror();
+  } catch (error) {
+    console.warn("[Infinite-Canvas] 镜像失败", error);
+    toast.error("镜像失败");
+  } finally {
+    mirrorBusy.value = false;
   }
 }
 
@@ -1350,7 +1479,9 @@ async function onMerge(blob, filename) {
   width: 20px;
   height: 20px;
   padding: 0;
-  border: 2px solid transparent;
+  /* 未选中的色块外圈统一灰色：透明边框会让色块自身的颜色透到外圈，
+     一排看过去每个颜色都自带一圈同色描边，很花 */
+  border: 2px solid var(--c-border-strong);
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--c-border-strong);
   cursor: pointer;
@@ -1605,7 +1736,14 @@ async function onMerge(blob, filename) {
   cursor: default;
 }
 
-/* 编辑中：按钮变成「退出编辑」，用危险色，和右侧其它动作区分开 */
+/* 镜像开关：正在预览的轴高亮，再点一次取消 */
+.side-action.is-active {
+  color: var(--c-accent);
+  border-color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 14%, transparent);
+}
+
+/* 绘制中：按钮变成「退出绘制」，用危险色，和右侧其它动作区分开 */
 .side-edit.is-active,
 .side-edit.is-active:hover {
   color: var(--c-danger);

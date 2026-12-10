@@ -1,13 +1,11 @@
 <template>
   <div
     class="tl-node ic-node"
-    :class="{ 'is-connecting': connecting, 'is-drop-target': dropActive }"
+    :class="{ 'is-connecting': connecting }"
     :style="{ width: `${nodeW}px`, height: `${nodeH}px` }"
     @mouseenter="hovered = true"
     @mouseleave="hovered = false"
   >
-    <!-- 拖着节点落到本节点上时提示：松手把对方的素材加进素材暂存区 -->
-    <span v-if="dropActive" class="tl-drop-tip">释放添加素材</span>
     <NodeTitle class="tl-name" :title="data.title || '时间线'" @rename="renameNode" />
 
     <NodePorts
@@ -95,7 +93,6 @@ const {
   showInputPort,
   showOutputPort,
   removeNode,
-  dropTarget: dropActive,
 } = useNodeShell(props, graph, {
   minW: 720,
   minH: 380,
@@ -130,31 +127,6 @@ const culled = computed(() => {
 
 .vue-flow__node.selected .tl-node {
   border-color: var(--c-accent);
-}
-
-/* 拖动别的节点停在本节点上方：描边高亮 + 顶部提示 */
-.tl-node.is-drop-target {
-  border-color: var(--c-accent);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--c-accent) 35%, transparent),
-    0 6px 18px var(--c-shadow);
-}
-
-.tl-drop-tip {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  z-index: 30;
-  transform: translate(-50%, -50%);
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--c-accent);
-  color: #12140f;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: 0 6px 16px var(--c-shadow);
 }
 
 .tl-name {

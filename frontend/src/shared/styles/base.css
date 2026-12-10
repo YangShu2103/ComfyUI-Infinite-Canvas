@@ -38,3 +38,10 @@ input {
 button {
   cursor: pointer;
 }
+
+/* Shift 拖动节点素材是自绘影子，没有原生拖放的系统光标；
+   拖动期间整页强制成「复制」光标，和从资产库/节点素材区拖出时一致 */
+html.ic-media-dragging,
+html.ic-media-dragging * {
+  cursor: copy !important;
+}

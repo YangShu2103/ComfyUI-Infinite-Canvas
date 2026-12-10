@@ -1,7 +1,7 @@
 <template>
   <div
     class="pp-node ic-node"
-    :class="{ 'is-connecting': connecting, 'is-drop-target': dropTarget }"
+    :class="{ 'is-connecting': connecting }"
     :style="{ width: `${nodeW}px`, height: `${nodeH}px` }"
     @mouseenter="hovered = true"
     @mouseleave="onLeave"
@@ -9,8 +9,6 @@
     @dragleave="onNodeDragLeave"
     @drop="onNodeDrop"
   >
-    <!-- 拖着节点落到本节点上时提示：松手把对方的素材加进素材暂存区 -->
-    <span v-if="dropTarget" class="pp-drop-tip">释放添加素材</span>
     <!-- 节点名称：左上角，单击改名 -->
     <NodeTitle
       class="pp-name"
@@ -41,7 +39,7 @@
     <section
       v-if="!culled"
       class="pp-pool nodrag nowheel"
-      :class="{ 'is-drop': poolHot }"
+      :class="{ 'is-drop': poolHot || gestureZone?.kind === 'pool' }"
       @wheel.prevent.stop="onPoolWheel"
     >
       <div ref="poolEl" class="pp-pool-scroll">
@@ -198,7 +196,12 @@
         <!-- 分镜素材：可拖动排序 / 跨分镜移动 / 删除；收起参数面板时仍然保留 -->
         <div
           class="pp-shot-media"
-          :class="{ 'is-drop': dropKind === 'media' && String(dropShotId).startsWith(shot.id) }"
+          :data-shot-id="shot.id"
+          :class="{
+            'is-drop':
+              (dropKind === 'media' && String(dropShotId).startsWith(shot.id)) ||
+              (gestureZone?.kind === 'shot' && gestureZone.shotId === shot.id),
+          }"
           @dragover.prevent.stop="onMediaDragOver($event, shot)"
           @dragleave="onShotDragLeave($event, shot)"
           @drop.prevent="onShotDrop($event, shot, null)"
@@ -523,6 +526,7 @@ import BboxEditor from "./editors/BboxEditor.vue";
 import LoraEditor from "./editors/LoraEditor.vue";
 import { useLibrary } from "../../library/useLibrary.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
+import { setDragPreview } from "../../../shared/dragPreview.js";
 import { toast } from "../../../shared/useToast.js";
 import { resolutionSize } from "../utils/bbox.js";
 import { matchShortcut } from "../../../shared/keyboard/keymap.js";
@@ -555,7 +559,6 @@ const {
   showInputPort,
   showOutputPort,
   removeNode,
-  dropTarget,
 } = useNodeShell(props, graph, {
   minW: 520,
   minH: 460,
@@ -577,6 +580,13 @@ onBeforeUnmount(() => {
 const shots = computed(() => props.data.shots || []);
 const pool = computed(() => props.data.pool || []);
 const upstream = computed(() => props.data.inputMedia || []);
+
+// Shift 拖素材时指针当前所在的热区（暂存池 / 某个分镜），
+// 和原生拖放共用同一套高亮，不再整节点提示
+const gestureZone = computed(() => {
+  const zone = graph?.mediaDragZone?.value;
+  return zone && zone.nodeId === props.id ? zone : null;
+});
 
 // 总素材区：上游在前、暂存池在后
 const poolEntries = computed(() => {
@@ -1073,6 +1083,7 @@ function onPoolDragStart(event, entry) {
     JSON.stringify({ group: entry.group, index: entry.index })
   );
   event.dataTransfer.setData("text/plain", entry.item.name || "素材");
+  setDragPreview(event, [event.currentTarget]);
 }
 
 function onMediaDragStart(event, shot, index) {
@@ -1087,6 +1098,7 @@ function onMediaDragStart(event, shot, index) {
   event.dataTransfer.effectAllowed = "move";
   event.dataTransfer.setData(MEDIA_DRAG, JSON.stringify({ shotId: shot.id, index }));
   event.dataTransfer.setData("text/plain", shot.media[index]?.name || "素材");
+  setDragPreview(event, [event.currentTarget]);
 }
 
 function dragTypes(event) {
@@ -1164,19 +1176,23 @@ function onShotDrop(event, shot, insertIndex) {
   if (!data) return;
   const source = dragSource.value;
 
-  // 从系统拖进来的文件：只有落在分镜素材区才加到该分镜，其余位置交给画布进暂存池
-  const files = Array.from(data.files || []);
-  if (files.length) {
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target?.closest(".pp-shot-media")) return;
-    event.stopPropagation();
-    clearDragState();
-    graph?.appendFilesToShot?.(props.id, shot.id, files);
-    return;
-  }
-
   const types = dragTypes(event);
   const fromAsset = types.includes(FILE_ASSET_DRAG_TYPE);
+
+  // 从系统拖进来的文件：只有落在分镜素材区才加到该分镜，其余位置交给画布进暂存池。
+  // 资产库素材拖拽也会附带缩略图 Files，必须优先走下面的资产分支，否则会变成上传 thumb
+  if (!fromAsset) {
+    const files = Array.from(data.files || []);
+    if (files.length) {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest(".pp-shot-media")) return;
+      event.stopPropagation();
+      clearDragState();
+      graph?.appendFilesToShot?.(props.id, shot.id, files);
+      return;
+    }
+  }
+
   // 资产库素材同理：只有落在分镜素材区才进分镜，否则继续冒泡给画布进暂存池
   if (fromAsset) {
     const target = event.target instanceof Element ? event.target : null;
@@ -1461,30 +1477,7 @@ html[data-theme="light"] .pp-node {
   --pp-wait: #2563eb;
 }
 
-/* 拖动别的节点停在本节点上方：描边高亮 + 居中提示 */
-.pp-node.is-drop-target {
-  border-color: var(--c-accent);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--c-accent) 35%, transparent),
-    0 6px 18px var(--c-shadow);
-}
-
-.pp-drop-tip {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  z-index: 30;
-  transform: translate(-50%, -50%);
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--c-accent);
-  color: #12140f;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: 0 6px 16px var(--c-shadow);
-}
+/* 拖动别的节点停在本节点上方时不再整节点高亮，只由下面的暂存池 / 分镜热区反馈 */
 
 .vue-flow__node.selected .pp-node {
   border-color: var(--c-accent);
