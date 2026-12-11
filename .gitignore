@@ -18,5 +18,5 @@ prompts.json
 
 .DS_Store
 
-# 工作区工具数据（WorkBuddy 记忆等）
-.workbuddy-ai/
+# 工作区开发笔记（AI 助手协作记忆，与运行时无关）
+.ai-notes/
