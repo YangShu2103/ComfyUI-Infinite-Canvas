@@ -168,6 +168,7 @@ import {
   currentSkill,
   loadSkills,
   setSkill,
+  nextUid,
 } from "./useAgent.js";
 import { toast } from "../../shared/useToast.js";
 import { confirm } from "../../shared/confirm.js";
@@ -196,7 +197,7 @@ import "./styles/files.css";
 
 const graph = inject("canvasGraph");
 // 自动执行的写类工具（后端标了 auto）在流式过程中直接跑，这里拿一份即可
-const { runToolOp } = useAgentTools();
+const { runToolOp, resolveNodeTitle } = useAgentTools();
 
 const emit = defineEmits(["close"]);
 
@@ -396,7 +397,7 @@ async function send() {
   } catch {
     /* 上报失败不影响提问 */
   }
-  const userMsg = { role: "user", text, ts: Date.now() };
+  const userMsg = { role: "user", text, ts: Date.now(), uid: nextUid() };
   // 图片只留文件引用（已经传进 input 目录），气泡按文件名拼 /view 地址，
   // 消息和会话文件里不再塞 base64。只有上传失败、拿不到引用的图才退回 data URL
   const images = attachments
@@ -421,6 +422,7 @@ async function send() {
     text: "",
     error: false,
     streaming: true,
+    uid: nextUid(),
     // 回复开始的时间：悬停时显示在「技能 · 模型」脚注后面
     ts: Date.now(),
     // 这次回答用的模型：气泡下方标出来，切换模型后历史里仍能分清是谁答的
@@ -509,6 +511,25 @@ async function send() {
           }
           if (obj.delta) {
             reply.text += obj.delta;
+            followStream();
+          }
+          // 生成进度：队列位置 / 采样百分比（后端从 ComfyUI 的 /ws 转出来）。
+          // 只更新占位卡，不写进正文；生成要几分钟，没有百分比用户会以为卡死
+          if (obj.progress) {
+            const { id: _progressId, ...info } = obj.progress;
+            if (!reply.generating) {
+              reply.generating = { name: "generate", args: {} };
+            }
+            const next = { ...reply.generating, ...info };
+            // 进度帧是增量合并的：离开排队 / 采样阶段后把上一个阶段的字段清掉，
+            // 否则界面上会一直挂着「第 N 位」或停在旧的百分比
+            if (info.status && info.status !== "queued") next.position = undefined;
+            if (info.status && info.status !== "sampling") {
+              next.pct = null;
+              next.value = undefined;
+              next.max = undefined;
+            }
+            reply.generating = next;
             followStream();
           }
           // 工具开始：过程流里立刻出现「正在查看信息 · 工作流 / 素材库」，
@@ -608,6 +629,11 @@ function handleToolCall(reply, tc) {
     result: null,
     auto: !!tc.auto,
   };
+  // 删除是不可撤销的高风险操作：确认卡上写出实际命中的节点名。
+  // 模型给的名字可能只是前缀 / 带了说明，用户需要看到「真正要删的是哪一个」
+  if (tc.name === "delete_node") {
+    op.targetTitle = resolveNodeTitle(tc.args?.nodeTitle) || "";
+  }
   // 自动执行的操作不等用户点确认：先跑完，再把结果卡片放进去。
   // 不能先 push 再执行，否则会闪一下「执行」按钮又立刻消失
   if (op.auto) {

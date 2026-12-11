@@ -115,6 +115,13 @@ async def delete_canvases(request):
                 canvas_name = ""
             os.remove(path)
             removed.append(canvas_id)
+            # 内存里的助手画布快照跟着清掉，进程常驻时别留下无主数据
+            try:
+                from .agent import drop_canvas_snapshot
+
+                drop_canvas_snapshot(canvas_id)
+            except Exception:
+                pass
             folder = _property_canvas_dir(canvas_id)
             if os.path.isdir(folder):
                 if keep_assets:

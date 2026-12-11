@@ -51,6 +51,99 @@ export const currentThinking = ref("");
 export const skills = ref([]); // [{id, name, description, mode, tools, builtin}]
 export const currentSkill = ref("canvas");
 
+// 会话写入版本：后端每次落盘 +1，前端带着自己读到的版本保存。
+// 版本对不上说明另一个标签页改过这条会话，后端会把对方独有的消息并回来，
+// 不再整份覆盖（见 routes/agent.py 的 save_session）
+export const currentRevision = ref(0);
+
+// 消息 uid：多标签页合并时按它对齐。首次落盘 / 读回时补上，
+// 不用 crypto.randomUUID（旧浏览器 / 非 https 下不一定有）
+let uidSeq = 0;
+export function nextUid() {
+  uidSeq += 1;
+  return `m${Date.now().toString(36)}${uidSeq.toString(36)}`;
+}
+
+function compactArgs(args) {
+  if (!args || typeof args !== "object") return undefined;
+  const out = {};
+  for (const [key, value] of Object.entries(args).slice(0, 8)) {
+    if (value && typeof value === "object") continue;
+    out[key] = String(value ?? "").slice(0, 100);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 过程流 -> 落盘用的工具轨迹：只留名字 / 状态 / 关键参数 */
+export function traceFromProcess(process) {
+  return (process || [])
+    .filter((item) => item && item.kind === "tool" && item.name)
+    .slice(-12)
+    .map((item) => ({
+      name: item.name,
+      state: item.state || "",
+      args: compactArgs(item.args),
+      error: item.error || "",
+    }));
+}
+
+/** 落盘的轨迹 -> 过程流：刷新后至少能看到上一轮做过哪些操作 */
+export function processFromTrace(trace) {
+  return (trace || [])
+    .filter((step) => step && step.name)
+    .map((step, index) => ({
+      kind: "tool",
+      id: `trace-${index}`,
+      name: step.name,
+      args: step.args || {},
+      state:
+        step.state === "failed" ? "failed" : step.state === "skipped" ? "skipped" : "done",
+      error: step.error || "",
+      text: "",
+    }));
+}
+
+/**
+ * 把后端合并进来的「另一个标签页的消息」插回本地列表。
+ * 不插回去的话，下一次保存（版本已经是最新的）会把这些消息又冲掉。
+ */
+function insertServerMessages(added) {
+  if (!Array.isArray(added) || !added.length) return;
+  const have = new Set(messages.value.map((item) => item.uid).filter(Boolean));
+  for (const raw of added) {
+    if (!raw || !raw.uid || have.has(raw.uid)) continue;
+    const item = {
+      role: raw.role,
+      text: raw.text || "",
+      images: raw.images || [],
+      error: !!raw.error,
+      uid: raw.uid,
+      ts: Number(raw.ts) || 0,
+      model: raw.model || "",
+      skill: raw.skill || "",
+    };
+    if (raw.trace && raw.trace.length) item.process = processFromTrace(raw.trace);
+    if (raw.files && raw.files.length) item.files = raw.files;
+    if (raw.results && raw.results.length) item.results = resultsFromRefs(raw.results);
+    // 按时间插回：另一条标签页的消息可能比本地最后一条还早
+    const stamp = item.ts;
+    let pos = messages.value.length;
+    if (stamp) {
+      for (let i = 0; i < messages.value.length; i += 1) {
+        const current = Number(messages.value[i].ts) || 0;
+        if (current > stamp) {
+          pos = i;
+          break;
+        }
+      }
+    } else {
+      pos = 0;
+    }
+    messages.value.splice(pos, 0, item);
+    have.add(item.uid);
+  }
+}
+
 export function skillById(id) {
   return skills.value.find((item) => item.id === id) || null;
 }
@@ -362,6 +455,8 @@ export async function switchSession(id, force = false) {
   messagesLoaded.value = false;
   try {
     const data = await fetchAgentSession(id);
+    // 写入版本：保存时带回去，后端据此发现「另一个标签页也写过」
+    currentRevision.value = Number(data.revision) || 0;
     // 会话绑定的模型：切回来就恢复当时用的那个，历史的模型标注也不会错。
     // 连接 / 模型后来被删掉的话，退回这个连接的默认模型
     const saved = providerById(data.provider);
@@ -386,6 +481,8 @@ export async function switchSession(id, force = false) {
         text: m.text || "",
         images: m.images || [],
         error: !!m.error,
+        // 消息 uid：下次保存时原样带回，多标签页按它合并
+        uid: m.uid || nextUid(),
         // 消息时间（毫秒时间戳）：悬停气泡时显示。老数据没有就是 0，界面上不显示
         ts: Number(m.ts) || 0,
         // 助手回复当时用的模型名：切换模型后历史里仍标着原来的
@@ -393,6 +490,8 @@ export async function switchSession(id, force = false) {
         // 这条回复当时用的技能：脚注上「技能名 · 模型」
         skill: m.skill || "",
       };
+      // 工具轨迹还原成过程流：刷新后仍能看到上一轮做过哪些操作
+      if (m.trace && m.trace.length) msg.process = processFromTrace(m.trace);
       // 生成产物只存了 refs，这里重新拼出 /view 地址
       if (m.results && m.results.length) msg.results = resultsFromRefs(m.results);
       // 附件只存了引用 / 正文，原样带回来（缩略图 / 文件名 / 行数体积都靠它渲染）
@@ -417,6 +516,8 @@ export function newSession() {
   currentId.value = "";
   messages.value = [];
   usage.value = null;
+  // 新会话还没落盘，服务端版本从 0 起算
+  currentRevision.value = 0;
   clearComposer();
   // 新会话按设置里的默认模型开，不继承上一条对话的选择
   const pick = fallbackPick();
@@ -439,6 +540,7 @@ export async function createSession({ name = "" } = {}) {
     const data = await createAgentSession({ name: name || "新对话" });
     if (!data || !data.id) return;
     currentId.value = data.id;
+    currentRevision.value = Number(data.revision) || 0;
     setFresh(false);
     await loadSessions();
   } catch {
@@ -452,7 +554,11 @@ export async function renameSession(id, name) {
   const previous = item?.name;
   if (item) item.name = name;
   try {
-    await updateAgentSession(id, { name });
+    const saved = await updateAgentSession(id, { name });
+    // 局部更新也会让服务端 revision +1：跟上，别让下一次消息保存白跑一次合并
+    if (saved && saved.revision !== undefined && id === currentId.value) {
+      currentRevision.value = Number(saved.revision) || 0;
+    }
     toast(`已改名为「${name}」`);
   } catch {
     // 落盘失败就退回原名，别让界面显示一个服务端没有的名字
@@ -512,6 +618,8 @@ export async function flushMessages() {
     thinking: currentThinking.value,
     // 当前技能：切回来时恢复（不落盘的话刷新就回到画布助手了）
     skill: currentSkill.value,
+    // 前端读到的服务端版本：对不上 = 别的标签页也写过，后端会先合并
+    base_revision: currentRevision.value,
     messages: messages.value
       // 切换技能的分隔线只是界面提示，不进历史、也不发给模型
       .filter((m) => m.role !== "divider")
@@ -524,7 +632,15 @@ export async function flushMessages() {
           (m.results && m.results.length)
       )
       .map((m) => {
-        const item = { role: m.role, text: m.text, images: m.images, error: m.error };
+        // 老消息 / 刚产生的消息都没有 uid：落盘前补一个，下次保存时按它合并
+        if (!m.uid) m.uid = nextUid();
+        const item = {
+          role: m.role,
+          text: m.text,
+          images: m.images,
+          error: m.error,
+          uid: m.uid,
+        };
         // 消息时间（毫秒）：悬停气泡时显示。老消息没有 ts 就不写这个字段
         const ts = Number(m.ts) || 0;
         if (ts > 0) item.ts = ts;
@@ -560,6 +676,11 @@ export async function flushMessages() {
         if (m.role === "assistant" && m.model) item.model = m.model;
         // 助手回复用的技能：脚注要还原「技能名 · 模型」
         if (m.role === "assistant" && m.skill) item.skill = m.skill;
+        // 工具轨迹：下一轮请求会把它压成一句话回填给模型（见 _trace_note）
+        if (m.role === "assistant") {
+          const trace = traceFromProcess(m.process);
+          if (trace.length) item.trace = trace;
+        }
         return item;
       }),
   };
@@ -570,12 +691,22 @@ export async function flushMessages() {
       id = created?.id;
       if (!id) return;
       currentId.value = id;
+      currentRevision.value = Number(created.revision) || 0;
       // 流式期间 currentId 还是空的，用量没处存；会话一建出来就补上
       rememberUsage(usage.value);
       // 新会话已经在服务端建好了，不再是「空对话」状态
       setFresh(false);
     }
-    await updateAgentSession(id, body);
+    // 新会话刚建出来时，body 里的 base_revision 还是建会话之前的 0：
+    // 改成刚拿到的版本，否则第一次保存会白走一次「冲突合并」
+    body.base_revision = currentRevision.value;
+    const saved = await updateAgentSession(id, body);
+    // 后端合并过别的标签页的消息时，版本会跳到最新：跟上，否则下一次保存还会走合并。
+    // 期间用户可能已切走 / 新建会话，别把旧会话的版本写到新会话上
+    if (saved && saved.revision !== undefined && id === currentId.value) {
+      currentRevision.value = Number(saved.revision) || 0;
+      insertServerMessages(saved.added);
+    }
     // 空列表已经写回去了，下次不必再为「清空」跑一趟
     emptyDirty = false;
     await loadSessions();

@@ -3,10 +3,19 @@
   <div v-if="msg.generating" class="ap-gen is-running">
     <span class="ap-gen-dot" aria-hidden="true" />
     <div class="ap-gen-run">
-      <span>
-        正在跑工作流{{ msg.generating.args && msg.generating.args.workflow ? `「${msg.generating.args.workflow}」` : "" }}…
-      </span>
-      <span class="ap-gen-note">出图几十秒、视频几分钟，先别关面板</span>
+      <span>{{ generatingTitle }}</span>
+      <!-- 采样百分比来自 ComfyUI 的 /ws；只拿到队列位置时不画进度条 -->
+      <div
+        v-if="progressPct !== null"
+        class="ap-gen-bar"
+        role="progressbar"
+        :aria-valuenow="progressPct"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <i :style="{ width: `${progressPct}%` }" />
+      </div>
+      <span class="ap-gen-note">{{ generatingNote }}</span>
     </div>
     <button
       class="ap-gen-stop"
@@ -80,17 +89,51 @@
 </template>
 
 <script setup>
+import { computed } from "vue";
 import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { setDragPreview } from "../../../shared/dragPreview.js";
 import { useAgentTools } from "../useAgentTools.js";
 import { openPreview } from "../useAgentPreview.js";
 
-defineProps({
+const props = defineProps({
   // 一条助手消息：只用到 generating / stopping / results 三个字段
   msg: { type: Object, required: true },
 });
 
 const { addResultToCanvas, stopGenerating } = useAgentTools();
+
+// 生成状态由后端 SSE 的 progress 帧更新：{status, pct, value, max, position}
+const progressPct = computed(() => {
+  const gen = props.msg.generating;
+  return gen && typeof gen.pct === "number" ? gen.pct : null;
+});
+
+const generatingTitle = computed(() => {
+  const gen = props.msg.generating || {};
+  const workflow = gen.args && gen.args.workflow ? `「${gen.args.workflow}」` : "";
+  if (gen.status === "failed") return `工作流执行失败${workflow}`;
+  if (gen.status === "finished") return "生成完成，正在整理产物…";
+  // 先判采样：进度帧是合并进 generating 的，排队时留下的 position 可能还在
+  if (gen.status === "sampling" && typeof gen.pct === "number") {
+    return `正在跑工作流${workflow} ${gen.pct}%`;
+  }
+  if (gen.status === "queued") {
+    return `排队中${gen.position ? `（第 ${gen.position} 位）` : ""}${workflow ? ` ${workflow}` : ""}`;
+  }
+  return `正在跑工作流${workflow}…`;
+});
+
+const generatingNote = computed(() => {
+  const gen = props.msg.generating || {};
+  if (gen.status === "queued") return "排在别的任务后面，轮到后会自动开始";
+  if (gen.status === "finished") return "产物马上铺到对话里";
+  if (gen.status === "sampling" && gen.max) {
+    const value = gen.value ?? "?";
+    return `采样 ${value}/${gen.max}`;
+  }
+  if (gen.status === "failed") return "看对话里的失败原因，或稍后重试";
+  return "出图几十秒、视频几分钟，先别关面板";
+});
 
 // 拖产物到画布：载荷和资产库拖图完全一致（[{filename, subfolder, type}]），
 // 所以落空白处新建节点、落节点上追加素材都由画布那段代码接管
@@ -194,6 +237,23 @@ function onItemDragStart(event, res, index) {
 .ap-gen-note {
   font-size: 11px;
   opacity: 0.7;
+}
+
+/* 采样进度条：宽度按 ComfyUI /ws 的 value/max 算 */
+.ap-gen-bar {
+  height: 3px;
+  margin: 3px 0 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-accent) 18%, var(--c-line));
+  overflow: hidden;
+}
+
+.ap-gen-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--c-accent);
+  transition: width 0.25s ease;
 }
 
 .ap-gen-head {

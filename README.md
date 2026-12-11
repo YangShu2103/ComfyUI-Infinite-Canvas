@@ -18,9 +18,11 @@
 
 - 底部工具栏右侧的机器人按钮唤起，对话面板从左侧滑出；接 **OpenAI 兼容协议**，回复流式输出，生成中可随时停止
 
-- **说一句话就出图**：「画一只橘猫，赛博朋克风格」——助手自己挑工作流、填提示词、跑节点，产物（图片 / 视频 / 文本）直接铺在对话里；右上角「加到画布」把这次结果摆成新节点，产物也能直接拖到画布或已有节点上。生成任务能真正停掉：排队中从队列删除，执行中发中断
+- **说一句话就出图**：「画一只橘猫，赛博朋克风格」——助手自己挑工作流、填提示词、跑节点，产物（图片 / 视频 / 文本）直接铺在对话里；右上角「加到画布」把这次结果摆成新节点，产物也能直接拖到画布或已有节点上。生成任务能真正停掉：排队中从队列删除，执行中发中断；任务卡上实时显示排队位置与采样百分比
 
-- **真的能操作画布**：读类工具（看画布节点、工作流字段、素材库、提示词收藏）后端直接执行；写类工具（建节点 / 改提示词 / 跑节点 / 连线）先弹确认卡，点「执行」才动你的画布，每一步都能 `Ctrl+Z` 撤回
+- **真的能操作画布**：读类工具（看画布节点、工作流字段、素材库、提示词收藏）后端直接执行；写类工具（建节点 / 改提示词 / 改参数 / 连线 / 挂素材 / 跑节点）直接执行，每一步都能 `Ctrl+Z` 撤回；只有删节点会弹确认卡，卡上写出实际命中的节点名，名字对不上时标红
+
+- **多条对话互不踩**：同一张画布同一时刻只允许一条对话在跑，第二个标签页直接提示等待；不同标签页写同一条会话时按消息 uid 合并，不会整份覆盖丢历史
 
 - **多模型 + 思考强度**：走的就是 **OpenAI 兼容协议**——各家主流 API（OpenAI、通义 DashScope、DeepSeek、智谱、Kimi…）和**本地部署**的 Strata、llama.cpp、Ollama、LM Studio、vLLM 都能接手，只填 `Base URL` + `API Key` 即可。配置分「连接 + 模型」两层，一个连接下可以挂多个模型；对话框下方按连接分组切换，鼠标停在模型行上可在右侧切思考强度（参数名、可选值、默认档都可改，支持 `reasoning.effort` 这类点号嵌套）
 
@@ -242,6 +244,21 @@ npm run build   # 构建到 frontend/dist，ComfyUI 直接加载
 
 - 改完前端记得 `npm run build`；改 `web/infinite_canvas.js` 或 `__init__.py` 需要**重启 ComfyUI**。
 
+- AI 助手的改动跑一遍单元测试（不需要 ComfyUI / aiohttp，临时目录隔离数据）：
+
+  ```bash
+  python3 scripts/test_agent.py
+  ```
+
+- 大改后端（拆文件、搬函数）前后用等价性校验，确认路由表 / 函数体 / 常量没被意外改动：
+
+  ```bash
+  python3 scripts/verify_backend.py snapshot /tmp/before.json
+  # 改完
+  python3 scripts/verify_backend.py snapshot /tmp/after.json
+  python3 scripts/verify_backend.py compare /tmp/before.json /tmp/after.json
+  ```
+
 ### 目录结构
 
 ```
@@ -259,6 +276,7 @@ ComfyUI-Infinite-Canvas/
 │   ├── comfy.py           #   队列与执行
 │   ├── timeline.py        #   时间线导出
 │   ├── agent.py           #   AI 助手会话存储
+│   ├── agent_prompt.py    #   AI 助手的 system 提示词（通用层 + 画布层）
 │   ├── agent_tools.py     #   AI 助手的画布工具定义与执行
 │   └── skills.py          #   技能包扫描、解析、安装与工具白名单
 ├── routes/                # 接口层，handler 按域分文件（含 skills.py 技能接口）

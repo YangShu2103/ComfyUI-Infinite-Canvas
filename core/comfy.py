@@ -1,6 +1,7 @@
 """与 ComfyUI 通信：地址解析、队列与历史查询、产出收集。"""
 
 import asyncio
+import inspect
 import os
 import time
 from .library import _AUDIO_EXTS, _VIDEO_EXTS, _asset_path
@@ -63,13 +64,17 @@ def _prompt_error(body):
     return "；".join(parts) if parts else "提交工作流失败"
 
 
-async def _wait_outputs(session, origin, prompt_id, timeout=180, cancel=None):
+async def _wait_outputs(session, origin, prompt_id, timeout=180, cancel=None, on_progress=None):
     """轮询 /history：完成返回 outputs，失败返回 error，未完成返回 running。
 
     cancel（asyncio.Event）被置位时立刻返回 cancelled：用户点了中断，
     没必要再等 ComfyUI 把队列状态更新完。
+    on_progress 是可选的回调（同步或协程）：轮询期间顺便报队列位置 / 运行状态，
+    让前端知道任务是在排队还是已经开跑（采样百分比由 /ws 那条通道给）。
     """
     deadline = time.time() + timeout
+    next_probe = 0.0
+    last_label = None
     while time.time() < deadline:
         if cancel is not None and cancel.is_set():
             return {"status": "cancelled"}
@@ -89,6 +94,23 @@ async def _wait_outputs(session, origin, prompt_id, timeout=180, cancel=None):
                 return {"status": "error", "error": "工作流执行失败"}
             if status.get("status_str") == "success" or status.get("completed") or entry.get("outputs"):
                 return {"status": "done", "outputs": entry.get("outputs") or {}}
+        # 队列位置每 3 秒探一次：/queue 会返回整条队列，探太勤没意义
+        if on_progress is not None and time.time() >= next_probe:
+            next_probe = time.time() + 3
+            try:
+                state = await _queue_state(session, origin, prompt_id)
+                label = (state or {}).get("status") or "running"
+                if label != last_label:
+                    last_label = label
+                    info = {"status": label}
+                    if (state or {}).get("position"):
+                        info["position"] = state["position"]
+                    outcome = on_progress(info)
+                    if inspect.isawaitable(outcome):
+                        await outcome
+            except Exception:
+                # 进度是锦上添花，探不到就继续等结果
+                pass
         await asyncio.sleep(0.4)
     return {"status": "running"}
 

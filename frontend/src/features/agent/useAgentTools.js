@@ -27,6 +27,31 @@ function normTitle(value) {
     .toLowerCase();
 }
 
+// 删除专用：只接受归一化后完全相等，不做前缀 / 包含匹配。
+// 删节点不可撤销，名字差一个字就可能删错另一个节点；同名多个也直接拒绝。
+function exactNode(title) {
+  const wanted = String(title || "").trim();
+  if (!wanted) return { node: null, reason: "节点名为空" };
+  if (typeof graph?.findNodeByTitle === "function") {
+    const hit = graph.findNodeByTitle(wanted);
+    if (hit) return { node: hit };
+  }
+  const list = graph?.nodes?.value || [];
+  const key = normTitle(wanted);
+  if (!key) return { node: null, reason: "节点名为空" };
+  const exact = list.filter((n) => normTitle(n.data?.title) === key);
+  if (exact.length === 1) return { node: exact[0] };
+  if (exact.length > 1) {
+    return { node: null, reason: `画布上有 ${exact.length} 个同名节点「${wanted}」，请先改名再删` };
+  }
+  return { node: null, reason: "" };
+}
+
+// 确认卡上显示「实际要删的是哪一个」：模型给的名字可能只是前缀或带了说明
+function resolveNodeTitle(title) {
+  return exactNode(title).node?.data?.title || "";
+}
+
 function findNodeByTitle(title) {
   const wanted = String(title || "").trim();
   if (!wanted) return null;
@@ -254,10 +279,11 @@ async function executeTool(name, args) {
       };
     }
     case "delete_node": {
-      const node = findNodeByTitle(args.nodeTitle);
-      if (!node) throw nodeNotFound(args.nodeTitle);
-      graph.deleteNode(node.id);
-      return { ok: true, message: `已删除节点「${args.nodeTitle}」` };
+      // 只能用精确名字：前缀 / 模糊匹配在这里是删错节点的风险来源
+      const found = exactNode(args.nodeTitle);
+      if (!found.node) throw new Error(found.reason || nodeNotFound(args.nodeTitle).message);
+      graph.deleteNode(found.node.id);
+      return { ok: true, message: `已删除节点「${found.node.data?.title || args.nodeTitle}」` };
     }
     case "attach_media": {
       const node = findNodeByTitle(args.nodeTitle);
@@ -358,5 +384,12 @@ async function stopGenerating(msg) {
   }
 }
 
-  return { executeTool, addResultToCanvas, runToolOp, dismissOps, stopGenerating };
+  return {
+    executeTool,
+    addResultToCanvas,
+    runToolOp,
+    dismissOps,
+    stopGenerating,
+    resolveNodeTitle,
+  };
 }

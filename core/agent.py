@@ -1,8 +1,10 @@
 """AI 助手会话存储：agent_sessions/ 下的 JSON，每个会话一个文件。
 
-会话结构：{id, name, created, updated, messages: [{role, text, ts?, images?, error?}]}
-messages 里 images 是附件列表（图片为 data URL，视频/其他文件存素材库引用）。
-ts 是消息时间（毫秒时间戳，前端悬停气泡时显示），老数据没有这个字段。
+会话结构：{id, name, created, updated, revision, messages: [{role, text, uid?, ts?, images?, error?, trace?, files?, results?}]}
+- uid 是消息 id：多标签页写同一条会话时按它合并，避免整份覆盖丢消息
+- revision 是写入版本：前端带着自己读到的版本保存，对不上就先合并
+- ts 是消息时间（毫秒时间戳，前端悬停气泡时显示），老数据没有这个字段
+- trace 是工具轨迹（名字 / 状态 / 关键参数），下一轮请求会压成一句话回填给模型
 """
 
 import json
@@ -45,6 +47,9 @@ def _new_session():
         "thinking": "",
         # 这条会话用的技能 id（空 = 画布助手）：技能是对话级设置，不新开会话
         "skill": "",
+        # 写入版本号：每次落盘 +1。前端带上自己读到的版本，对不上说明
+        # 另一个标签页改过这条会话，后端先按消息 uid 合并再落盘，避免整份覆盖丢消息
+        "revision": 0,
         "messages": [],
     }
 
@@ -73,10 +78,18 @@ def _list_sessions():
                 "provider": str(data.get("provider") or ""),
                 "model": str(data.get("model") or ""),
                 "skill": str(data.get("skill") or ""),
+                "revision": _revision_of(data),
             }
         )
     items.sort(key=lambda item: item["updated"], reverse=True)
     return items
+
+
+def _revision_of(session):
+    try:
+        return max(0, int((session or {}).get("revision") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _load_session(session_id):
@@ -87,7 +100,11 @@ def _load_session(session_id):
         return None
     with open(path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    # 老会话没有 revision 字段：读出来补 0，前端拿到后写回时会带版本
+    data["revision"] = _revision_of(data)
+    return data
 
 
 # 会话落盘的硬上限：聊天里会带产物缩略图的 data URL，单条最大能到几 MB，
@@ -115,17 +132,66 @@ def _trim_messages(messages):
 
 
 def _save_session(session_id, session):
-    """原子写入：先写临时文件再替换"""
+    """原子写入：先写临时文件再替换，并推进 revision"""
     session["id"] = session_id
     session["updated"] = int(time.time())
     if "messages" in session:
         session["messages"] = _trim_messages(session["messages"])
+    session["revision"] = _revision_of(session) + 1
     path = _session_path(session_id)
     temp = f"{path}.tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(session, handle, ensure_ascii=False, separators=(",", ":"))
     os.replace(temp, path)
     return session
+
+
+def _server_only(server_messages, incoming):
+    """服务端有、前端这份没有的消息（另一个标签页写的那些）"""
+    have = {str(item.get("uid")) for item in (incoming or []) if isinstance(item, dict) and item.get("uid")}
+    return [
+        item
+        for item in (server_messages or [])
+        if isinstance(item, dict) and item.get("uid") and str(item.get("uid")) not in have
+    ]
+
+
+def _merge_messages(server_messages, incoming):
+    """把服务端已有的消息并进前端这份列表，避免多标签页整份覆盖丢消息。
+
+    前端每条消息带 uid（首次落盘时补上），按 uid 对齐：
+    - 两边都有的：以前端这份为准（用户可能刚编辑过）
+    - 只在服务端有的（另一个标签页新写的）：按 ts 插回时间顺序
+    - 只在本地有的：保留
+    没有 uid 的老消息无法对齐，按同一份处理，不做插入——重复插入比丢消息更糟。
+    """
+    incoming = [item for item in (incoming or []) if isinstance(item, dict)]
+    extras = _server_only(server_messages, incoming)
+    if not extras:
+        return incoming
+    merged = list(incoming)
+    for extra in extras:
+        stamp = _stamp_of(extra)
+        pos = len(merged)
+        if stamp > 0:
+            for index, item in enumerate(merged):
+                current = _stamp_of(item)
+                if current > 0 and current > stamp:
+                    pos = index
+                    break
+        else:
+            # 没有时间的老消息只能放在最前面（更早）
+            pos = 0
+        merged.insert(pos, extra)
+    return merged[-_MAX_MESSAGES:]
+
+
+def _stamp_of(item):
+    try:
+        value = int((item or {}).get("ts") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
 
 
 def _backup_session(session_id, session):

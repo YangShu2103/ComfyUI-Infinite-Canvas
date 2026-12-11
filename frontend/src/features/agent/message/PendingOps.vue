@@ -3,7 +3,22 @@
   <div v-if="ops && ops.length" class="ap-ops">
     <div v-for="(op, k) in ops" :key="k" class="ap-op-item">
       <span class="ap-op-icon">⚡</span>
-      <span class="ap-op-desc">{{ toolLabel(op.name) }}：{{ toolArgsDesc(op.name, op.args) }}</span>
+      <span class="ap-op-desc">
+        <!-- 删除是不可撤销的高风险操作：写实际命中的节点名，
+             模型给的名字只是前缀 / 带说明时也让用户看见差别 -->
+        <template v-if="op.name === 'delete_node'">
+          将删除节点「{{ op.targetTitle || op.args.nodeTitle }}」
+          <!-- targetTitle 由当前工具调用解析出来；老 canvas_ops 没有这个字段，
+               不能当成「找不到」去误报 -->
+          <span v-if="op.targetTitle !== undefined && !op.targetTitle" class="ap-op-warn">
+            （画布上找不到这个精确名字）
+          </span>
+          <span v-else-if="op.targetTitle && op.targetTitle !== op.args.nodeTitle" class="ap-op-warn">
+            （模型填写的是「{{ op.args.nodeTitle }}」）
+          </span>
+        </template>
+        <template v-else>{{ toolLabel(op.name) }}：{{ toolArgsDesc(op.name, op.args) }}</template>
+      </span>
       <span v-if="op.state === 'running'" class="ap-op-state">执行中…</span>
       <span v-else-if="op.state === 'done'" class="ap-op-state" :class="{ 'is-error': op.result && op.result.error }">
         {{ op.result && op.result.message ? op.result.message : "已完成" }}
@@ -162,6 +177,12 @@ function dismiss() {
 
 .ap-op-state.is-error {
   color: var(--c-danger);
+}
+
+/* 删除确认卡上的「名字对不上」提示：和结果文本同色系，但放在描述行内 */
+.ap-op-warn {
+  color: var(--c-danger);
+  font-size: 11.5px;
 }
 
 /* 消息区 + 右侧圆点的定位容器：圆点不能放进滚动区，

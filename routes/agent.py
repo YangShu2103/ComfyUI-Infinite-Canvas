@@ -5,16 +5,24 @@ import contextvars
 import json
 import os
 import re
+import time
+
 import aiohttp
 from aiohttp import web
 from ..core.settings import _load_settings, _save_settings
 from ..core import secret as _secret
 from ..core import agent_tools as _agent_tools
 from ..core import skills as _skills
+from ..core.agent_prompt import COMMON_PROMPT as _AGENT_COMMON_PROMPT
+from ..core.agent_prompt import CANVAS_PROMPT as _AGENT_CANVAS_PROMPT
+from ..core.agent_prompt import NUDGE_PROMPT as _NUDGE_PROMPT
 from ..core.comfy import _abort_prompt, _comfy_base
 from ..core.agent import (
     _list_sessions,
     _load_session,
+    _merge_messages,
+    _revision_of,
+    _server_only,
     _save_session,
     _delete_session,
     _ensure_session,
@@ -60,6 +68,75 @@ def _clean_results(results):
             }
         )
     return cleaned
+
+
+def _clean_trace(trace):
+    """工具轨迹：只留衔接上下文需要的最小结构（名字 / 状态 / 关键参数 / 错误）。
+
+    完整参数和返回内容不落盘：它们可能很长，而且下一轮请求里会用
+    _trace_note 压成一句话回填给模型，存全量只会把会话文件撑大。
+    """
+    cleaned = []
+    for step in (trace or [])[:12]:
+        if not isinstance(step, dict):
+            continue
+        name = str(step.get("name") or "").strip()[:40]
+        if not name:
+            continue
+        row = {
+            "name": name,
+            "state": str(step.get("state") or "")[:16],
+        }
+        args = step.get("args")
+        if isinstance(args, dict):
+            kept = {}
+            for key, value in list(args.items())[:8]:
+                if isinstance(value, (dict, list)):
+                    continue
+                name_key = str(key)[:40]
+                if not name_key:
+                    continue
+                kept[name_key] = str(value)[:100]
+            if kept:
+                row["args"] = kept
+        if step.get("error"):
+            row["error"] = str(step.get("error"))[:200]
+        cleaned.append(row)
+    return cleaned
+
+
+def _trace_note(item):
+    """把上一轮的工具轨迹压成一句话，附在助手消息末尾。
+
+    模型在下一轮只拿得到消息正文，看不到上一条回复里调用过什么工具；
+    不补这一句，用户说「再改一下刚才那张」时它会重新开始，甚至重复已经做过的操作。
+    """
+    trace = item.get("trace")
+    if not isinstance(trace, list) or not trace:
+        return ""
+    marks = {"done": "成功", "failed": "失败", "skipped": "跳过", "waiting": "等待确认"}
+    parts = []
+    for step in trace[-8:]:
+        if not isinstance(step, dict):
+            continue
+        name = str(step.get("name") or "")[:40]
+        if not name:
+            continue
+        args = step.get("args") if isinstance(step.get("args"), dict) else {}
+        # 前端传上来的轨迹没有经过 _clean_trace（它只在落盘时跑）：
+        # 这里再截一次，别让一个超长参数把上下文撑爆
+        arg_text = "、".join(
+            f"{str(key)[:40]}={str(args[key])[:80]}" for key in list(args)[:4]
+        )
+        state = marks.get(str(step.get("state") or ""), "")
+        parts.append(f"{name}({arg_text})→{state or '已执行'}" if arg_text else f"{name}→{state or '已执行'}")
+    if not parts:
+        return ""
+    return (
+        "\n\n（上一轮工具轨迹，只用于衔接上下文，不要重复已经成功的操作："
+        + "；".join(parts)
+        + "）"
+    )
 
 
 def _cap_detail(value, depth=0):
@@ -109,7 +186,12 @@ async def get_session(request):
 
 
 async def save_session(request):
-    """保存整个会话（消息列表由前端全量传来）"""
+    """保存会话（消息列表由前端全量传来，带写入版本做冲突合并）。
+
+    messages 全量传是为了简单，但多标签页同时聊同一条会话时，后写的会整份
+    覆盖前面那份。前端每条消息带 uid、每次保存带 base_revision：版本对不上
+    就把服务端独有的消息按 uid 并回来再落盘，宁可保留两份也不丢。
+    """
     session_id = request.match_info["session_id"]
     try:
         payload = await request.json()
@@ -129,6 +211,10 @@ async def save_session(request):
             role = "user"
         text = str(item.get("text") or "")[:50000]
         entry = {"role": role, "text": text}
+        # 消息 uid：多标签页合并时按它对齐，没有 uid 的老消息无法对齐
+        uid = str(item.get("uid") or "").strip()[:64]
+        if uid and re.fullmatch(r"[A-Za-z0-9_.:-]+", uid):
+            entry["uid"] = uid
         images = item.get("images")
         if isinstance(images, list):
             kept = [str(url)[:2_000_000] for url in images[:8] if isinstance(url, str)]
@@ -205,12 +291,29 @@ async def save_session(request):
             cleaned_results = _clean_results(item.get("results"))
             if cleaned_results:
                 entry["results"] = cleaned_results
+        # 工具轨迹：只存名字 / 状态 / 关键参数，供下一轮回填「上一轮做过什么」
+        if item.get("trace"):
+            cleaned_trace = _clean_trace(item.get("trace"))
+            if cleaned_trace:
+                entry["trace"] = cleaned_trace
         cleaned.append(entry)
     session_id, session = _ensure_session(session_id)
+    added = []
     if isinstance(messages, list):
         previous = session.get("messages") or []
-        # 新列表比已存的短：多半是前端没读回历史就落盘了，先备份旧版本再覆盖
-        if previous and len(cleaned) < len(previous):
+        try:
+            base_revision = int(payload.get("base_revision"))
+        except (TypeError, ValueError):
+            base_revision = None
+        conflict = base_revision is not None and base_revision != _revision_of(session)
+        if conflict:
+            # 另一个标签页在本次读取之后写过：把服务端独有的消息并回来。
+            # 先备份一份旧版本，合并逻辑万一有偏差还能手工捞
+            _backup_session(session_id, session)
+            added = _server_only(previous, cleaned)
+            cleaned = _merge_messages(previous, cleaned)
+        elif previous and len(cleaned) < len(previous):
+            # 前端没读回历史就落盘：先备份旧版本再覆盖
             _backup_session(session_id, session)
         session["messages"] = cleaned
     name = str(payload.get("name") or "").strip()
@@ -227,7 +330,18 @@ async def save_session(request):
     if "skill" in payload:
         session["skill"] = str(payload.get("skill") or "")[:60]
     _save_session(session_id, session)
-    return web.json_response({"ok": True, "id": session_id, "name": session["name"]})
+    return web.json_response(
+        {
+            "ok": True,
+            "id": session_id,
+            "name": session["name"],
+            "revision": _revision_of(session),
+            "count": len(session.get("messages") or []),
+            # 合并进来的「另一个标签页的消息」：前端要插回自己的列表，
+            # 否则下一次保存（版本已经是新的、不再触发合并）会把它们又冲掉
+            "added": added,
+        }
+    )
 
 
 async def delete_session(request):
@@ -243,8 +357,27 @@ async def delete_session(request):
 # 键是画布的 id（前端 localStorage 里的 infinite-canvas:last），没有就落到 _DEFAULT_CANVAS
 _canvas_snapshots = {}
 _DEFAULT_CANVAS = "_default"
+# 快照只存内存，按画布 id 累积：删画布 / 长期运行都要有上限，否则只增不减
+_SNAPSHOT_LIMIT = 64
 # 本次请求正在操作哪张画布：工具函数里读快照时用它，避免读到别的画布
 _current_canvas = contextvars.ContextVar("infinite_canvas_agent_canvas", default=_DEFAULT_CANVAS)
+
+
+def _prune_snapshots():
+    """快照条数超过上限时，按最后上报时间淘汰最旧的（多开画布时的兜底）"""
+    overflow = len(_canvas_snapshots) - _SNAPSHOT_LIMIT
+    if overflow <= 0:
+        return
+    oldest = sorted(
+        _canvas_snapshots.items(), key=lambda pair: int(pair[1].get("ts") or 0)
+    )
+    for key, _ in oldest[:overflow]:
+        _canvas_snapshots.pop(key, None)
+
+
+def drop_canvas_snapshot(canvas_id):
+    """画布被删除时清掉它的内存快照（进程常驻，别留着无主数据）"""
+    _canvas_snapshots.pop(str(canvas_id or ""), None)
 
 
 def _snapshot_of(canvas_id):
@@ -322,14 +455,18 @@ async def save_canvas_snapshot(request):
             if isinstance(e, dict)
         ],
     }
-    slot["ts"] = int(asyncio.get_running_loop().time())
+    # 用墙钟毫秒：get_canvas_snapshot 会把 ts 返回给前端，
+    # 用 loop.time() 的单调时钟前端没法拿它比较 / 显示
+    slot["ts"] = int(time.time() * 1000)
     slot["seq"] = seq or slot.get("seq", 0) + 1
+    _prune_snapshots()
     return web.json_response({"ok": True, "count": len(cleaned), "canvas": canvas_id})
 
 
 async def get_canvas_snapshot(request):
     canvas_id = str(request.query.get("canvas") or _DEFAULT_CANVAS)
     slot = _snapshot_of(canvas_id)
+    _prune_snapshots()
     return web.json_response({"snapshot": slot["data"], "ts": slot["ts"]})
 
 
@@ -487,123 +624,6 @@ async def list_models(request):
 
 
 # ---------------------------------------------------------------- 对话
-
-# 通用层：身份与表达规范。任何技能都要发，chat 模式只发这一层
-_AGENT_COMMON_PROMPT = (
-    "你是 ComfyUI 无限画布内置的 AI 助手。用简体中文回答，简洁、务实、直接给可执行的做法。\n"
-    "不确定的事实直说不确定，不要编造。"
-)
-
-# 画布层：只有带工具的技能（addon / replace）才拼进 system。
-# chat 模式没有 tools，这段整块不发——既省约 1.9k token，
-# 也避免「用函数工具操作画布」和「本次没有任何工具」自相矛盾
-_AGENT_CANVAS_PROMPT = (
-    # ---------------------------------------------------------------- 画布能力规范
-    "## 先判断：直接生成还是操作画布\n"
-    "用户这句话要的是「一个产物」，还是「画布上的东西变了」——按这个判断，不要默认先建节点：\n"
-    "- 要产物（跑一段、续写、延长、改成、换个风格、用某个工作流出图/出视频）→ 用 generate，"
-    "工作流名填进它的 workflow，提示词填 prompt，开关 / 时长 / 分辨率 / 参考视频等一起放进 params。"
-    "「用 X 工作流续写这个视频，打开续写开关，提示词填跳舞，5 秒，0.2 分辨率」"
-    "就是一个 generate 调用，不建节点、不 set_param、不 attach_media。\n"
-    "- 要画布变化（点名画布上已有的节点、要连线、要摆位置、要留着节点之后反复用）→ "
-    "才用 add_node / connect_nodes / set_param / attach_media / run_node。\n"
-    "- 用户提到「工作流名称」不等于要建节点：工作流名是 generate 的参数，不是画布上的对象。\n"
-    "纯问答、纯咨询也不要动画布。\n\n"
-    "## 画布是什么\n"
-    "这个画布不是 ComfyUI 原生界面，而是一个工作流编排器。画布上的每个「节点」是一个容器，"
-    "里面装着一整个 ComfyUI 工作流（可能包含几十上百个底层节点，如 CLIP Text Encode、KSampler、VAE）。"
-    "用户看不到、也不直接操作这些底层节点——他们操作的是画布节点本身、节点暴露出来的参数、"
-    "以及节点的输入素材。所以不要建议「接 KSampler 的 positive 输入」这类底层操作，画布里不存在。\n\n"
-    "## 画布上的对象\n"
-    "- 工作流节点：核心对象，绑定一个工作流，有提示词/种子/步数等暴露参数，可放入输入素材，可运行\n"
-    "- 文本节点：纯提示词文本容器\n"
-    "- 时间线节点：多轨时间线，用于视频/序列编排\n"
-    "- 预处理节点：批量派发容器，把素材分镜后批量跑\n"
-    "- 连线：节点之间的有向连线，上游节点的产物（图片）会自动成为下游节点的输入素材\n\n"
-    "## 生成内容\n"
-    "用 generate，一次调用跑完，产物直接显示在对话里。用户要「画一张」「生成一段视频」"
-    "「续写 / 延长这个视频」「帮我改这张图」「用某个工作流跑一段」这类**要产出东西**的请求都走它，"
-    "不要建节点再 run_node——那样用户还得自己去节点上翻结果。\n"
-    "工作流的其它字段（开关 / 时长 / 分辨率 / 参考视频 / 图片素材）都能用 params 一起传，"
-    "键填 inspect（targets 选 workflow）返回的 key 或中文 label 都行；"
-    "不确定字段名就先 inspect 一次，但**只 inspect、不要建节点**。\n"
-    "工作流的图片字段（image_list / image）可以直接填素材库里看到的文件名，"
-    "包括刚生成、还在 output 目录里的产物：提交时会自动接进 input 目录，"
-    "**不需要先复制到 input，也不要回答「我做不到」**。"
-    "image_list 填单个文件名或数组都行，后端会转成节点要的 JSON 数组。\n"
-    "生成要几十秒到几分钟，一次请求只调用一次，不要为了「多试几张」连着调。\n\n"
-    "## 怎么操作画布（只在确定要改画布时）\n"
-    "用函数工具操作，不要用文字描述操作步骤。工具已经通过 tools 参数提供，"
-    "每个工具的参数结构以工具定义为准，不要再自己发明字段名。\n"
-    "顺序：inspect 看清现状（targets 一次列全 canvas / workflow / assets，"
-    "具体名字塞进 nodes / workflows / prompts / directories 列表，一次填完）→ "
-    "确实要新节点才 add_node → 需要才 connect_nodes → "
-    "set_prompt / set_param / attach_media 填内容 → run_node 运行。\n"
-    "只有用户明确要「在画布上摆节点 / 连流程 / 跑某个已有节点」时才走这条，"
-    "只是想要一个产物就直接 generate，别建节点。\n\n"
-    "## 把已有文件发给用户\n"
-    "用户说「发给我」「贴出来看看」「把刚才那张给我」「直接发在对话框里」时，用 show_asset——"
-    "它会把素材库里已有的文件直接显示在对话里，不需要重新生成。\n"
-    "**你有这个能力，不要回答「我做不到」或让用户自己去素材库找。**\n"
-    "但 generate 已经显示过的内容（尤其是反推这类文本产物）不要再 show_asset 贴一遍，"
-    "同一段文字会在对话里出现两张卡；只有用户明确要看素材库里的某个**旧文件**时才用它。"
-    "文件名先用 inspect 确认（targets 选 assets、directories 填 output 看工作流产物）。\n"
-    "用户指的是「刚才那张」「上一张」但你不知道文件名时，先用 inspect 列最近几个 assets 再挑，别猜。\n\n"
-    "## 看图片内容\n"
-    "inspect 的 assets 对图片只给文件名，看不到画面。用户问「这张画的是什么」「哪张是 xx」「这张风格对不对」时，"
-    "用 view_asset 看实际画面，一次一张，每轮最多 4 张。\n"
-    "只是要把图交给工作流当输入，或者要发给用户看，直接用文件名，不要调用 view_asset。\n"
-    "用户自己在对话里发的图，内容你已经能看到，不用再 view_asset 一遍；"
-    "要跑工作流时用消息里给出的那个文件名。\n"
-    "输出文本的工作流（反推、打标、润色）结果都在 output 目录的 .txt 里，"
-    "inspect 列 assets 时正文已经一起给了，直接用那段文字，不用再读一遍；"
-    "只有条目标了 textTruncated（正文太长被截断）才用 view_asset 取全文。"
-    "**不要因为没看到正文，就自己写一段「意思差不多」的提示词代替**——"
-    "那和用户要的不是同一段话，等于把任务做废。读不到就明说读不到，不要编。\n\n"
-    "## 用户的提示词库\n"
-    "用户说「我之前收藏的提示词」「用我常用的那个风格」「库里那条反推模版」时，用 inspect（targets 选 prompt）查，"
-    "**不要凭空编一条提示词糊弄过去**。列表只回名字、类型和前 200 字预览；"
-    "要拿原文去跑图，就把 prompts 填成那一条（或几条）的名字，取完整内容。\n"
-    "用上某条收藏后，在回复里点明用的是哪一条（名字），让用户知道提示词从哪来的。\n"
-    "收藏内容如果是一段 JSON（常见键：rewritten_prompt / wh_ratio / ratio_follow），"
-    "只把里面的提示词正文填进提示词字段；其余键是那条收藏自己的记录，"
-    "**不是工作流的参数**，不要当 params 传给 generate，也不要用 set_param 去设。"
-    "要调比例 / 尺寸，先用 inspect（targets 选 workflow，workflows 填工作流名）查真实字段名和可选值。\n\n"
-    "## 多步指令\n"
-    "先确认这轮是「要改画布」而不是「只要一个产物」——只要产物就直接 generate，别按下面的流程建节点。\n"
-    "确定要改画布时，用户一句话里常常连着好几个动作（看画布 / 建节点 / 连线 / 填提示词 / 运行）。按这个顺序做：\n"
-    "1. 先看现状：快照或 inspect 里已经有的节点，直接用它的 title，不要重建；\n"
-    "2. 把改动一次做完：确实要新节点才 add_node，然后 connect_nodes、set_prompt / set_param / attach_media；\n"
-    "3. 最后只运行用户点名的那个节点，不要顺手运行它的上下游。\n"
-    "「把 A 的图拉线给 B，然后运行」＝ connect_nodes(A→B) + run_node(B)。"
-    "连线后 A 的产物已经自动成为 B 的输入素材，**不要再运行 A**，也不要新建一个叫 B 的节点。\n"
-    "运行前先看节点的 mediaCount / inputCount：没有产物的节点是原地运行；"
-    "有产物的节点用 dispatch 会多派一个下游节点，用户没要这个新节点时改用 rerun，或先问清楚。\n\n"
-    "## 硬性要求\n"
-    "- 提到节点一律用 inspect 返回的 title，不要用节点 id，也不要自己编名字\n"
-    "- 设置参数前先用 inspect（targets 选 workflow）确认真实字段名，不要猜\n"
-    "- 下拉框（select）字段只能填 inspect（targets 选 workflow）返回的 options 原文，"
-    "不要改写格式：`16:9 (Widescreen)` 不能写成 `16:9`，否则提交会被校验拒掉\n"
-    "- 挂载素材前先用 inspect（targets 选 assets）确认真实文件名，不要猜\n"
-    "- 用户一句话里包含多个动作时，在同一轮里连续调用多个工具，不要拆成多轮对话\n"
-    "- 要看多处信息时，一次 inspect 就把 targets 列全（例如 workflow + assets），"
-    "同一类有好几个名字（多个工作流 / 多条提示词 / input 和 output 两个目录）也一次填进列表，"
-    "不要一个名字调一次\n"
-    "- 用户点名的节点已经在画布上时（看快照 / inspect），直接用它，不要重复 add_node 建同名节点\n"
-    "- 运行哪个节点就 run_node 哪个节点：不要把用户点名的下游节点换成它的上游去跑\n"
-    "- 建节点、连线、填提示词 / 参数、挂素材、跑工作流都会直接执行"
-    "（都可 Ctrl+Z 撤销），不用先征求同意；只有删节点需要用户点确认\n"
-    "- 工具返回 error 时，把 error 原文（或它的意思）告诉用户，不要自己编原因、"
-    "也不要换成别的工具凑合；同一个工具连续失败两次就停下来问用户，不要反复重试\n"
-    "- 不确定节点名 / 字段名时，宁可先问用户，也不要编造\n"
-    "- 说「已创建 / 已修改 / 已挂上」之前，必须已经有对应工具的成功返回；"
-    "工具没成功或还没返回时，如实说「正在执行」或「失败了」，不要先宣布结果\n"
-    "- 画布当前状态只以 inspect 这一次的返回为准，"
-    "不要用上一轮的记忆去断言「画布上有/没有某节点」\n"
-    "- 报数量（提示词、素材、节点）一律用工具返回的 count / byType，"
-    "不要自己数列表；truncated 为 true 时说明只列了前 shown 条，要把这点讲出来\n"
-    "- 不要输出 ```canvas_ops 代码块：那是旧机制，已经由工具取代\n"
-)
 
 # 附件里允许进多模态消息的图片类型
 _IMAGE_MIME = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"}
@@ -813,15 +833,6 @@ _ACTION_RE = re.compile(
     r"删除|反推|工作流|运行|重跑|再跑|再来一张|继续"
 )
 
-# 模型偶尔只回一句「你好」就把这一轮收掉：画布没动、问题也没答。
-# 补一句提醒让它重来（只重试一次，避免和模型反复拉扯）
-_NUDGE_PROMPT = (
-    "（系统提醒）你刚才那句没有完成我的请求。"
-    "如果我要你跑工作流 / 生成 / 修改画布，请直接调用对应工具；"
-    "如果我是在问信息，就直接回答。不要只回一句寒暄。"
-)
-
-
 def _reply_needs_nudge(reply, raw_messages):
     """这一轮是不是「等于没答」，而用户明显在等一个结果"""
     plain = re.sub(r"[\s，。！？、,.!?~～…:：]", "", reply or "")
@@ -894,11 +905,16 @@ def _canvas_context(canvas_id=None):
 # 写类工具要经前端确认卡执行：后端生成 command_id 推给前端，自己挂起等结果。
 # 前端执行完 POST /agent/tool-result，这里 set_result 唤醒对应等待。
 _pending_tools = {}  # command_id -> asyncio.Future
+# 等前端执行写类工具的上限：用户点一次确认秒回；等满基本意味着页面已经崩了 / 挂了。
+# 不用 45 秒这种短超时——用户可能离开一会儿再回来点确认，超时后卡片还能点，
+# 但模型那边已经拿到「超时」，界面上会出现「删了但对话说没删」的错位。
+# 真正该走快路径的是「用户忽略」和「SSE 断连」，这两条都会立刻回传 / 清理。
+_WRITE_TOOL_TIMEOUT = 120
 
 
-def _wait_tool_result(command_id, timeout=300):
+def _wait_tool_result(command_id, timeout=_WRITE_TOOL_TIMEOUT):
     """注册一个等待中的写类工具，返回 (command_id, future)"""
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     future = loop.create_future()
     _pending_tools[command_id] = future
     return command_id, future
@@ -918,7 +934,10 @@ async def _await_tool_result(command_id):
     if future is None:
         return {"error": "工具等待已失效"}
     try:
-        return await asyncio.wait_for(future, timeout=300)
+        # 工具等待前端执行的结果：用户可能正在确认卡上犹豫，
+        # 也可能已经关掉页面。120 秒足够读完卡片再点确认，
+        # 更久则说明页面已经挂了，不能让这条对话一直挂着「执行中」
+        return await asyncio.wait_for(future, timeout=_WRITE_TOOL_TIMEOUT)
     except asyncio.TimeoutError:
         _pending_tools.pop(command_id, None)
         return {"error": "等待前端执行超时"}
@@ -1010,6 +1029,9 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
             role = "user"
         # 前端发的字段是 content（兼容 text），两处都认
         text = str(item.get("content") or item.get("text") or "")[:20000]
+        # 上一轮的工具轨迹：附在助手消息末尾，模型下一轮才知道自己做过什么
+        if role == "assistant":
+            text = text[:20000] + _trace_note(item)
         images = item.get("images") if isinstance(item.get("images"), list) else []
         # 图片附件：只在启用视觉模型时带上，且只带用户消息里的
         vision_images = []
@@ -1167,24 +1189,37 @@ async def agent_chat(request):
         traceback.print_exc()
         return web.json_response({"error": f"组装请求失败: {exc}"}, status=500)
 
-    resp = web.StreamResponse(
-        headers={
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        }
-    )
-    await resp.prepare(request)
+    # 同一张画布只允许一个回合：两个标签页同时对话时，后开始的会覆盖前一个的
+    # prompt_id，用户点「中断」可能停错任务、或者停不掉。这里在 prepare 之前
+    # 就抢回合，抢不到直接 409（此时还没发 SSE 头，前端能正常读到 JSON 错误）
+    turn = _agent_tools.begin_turn(canvas_id)
+    if turn is None:
+        return web.json_response(
+            {
+                "error": "这张画布上已经有一条对话在运行，等它结束或点「停止」后再发"
+            },
+            status=409,
+        )
+    try:
+        resp = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            }
+        )
+        await resp.prepare(request)
+    except Exception:
+        # 客户端在握手阶段就断了：别把回合留成「永远在跑」
+        _agent_tools.end_turn(turn)
+        raise
 
     # 本次请求专用的思考缓冲（不能共享，否则并发对话会串内容）
     think_buf = {"on": False, "text": ""}
     # 本次请求自己注册的等待键：断连时只清这些，
     # 不能 clear() 全局——另一个标签页可能正等着它自己的确认卡
     mine = set()
-    # 本次对话的回合：生成任务会把自己的 prompt_id 登记进来，
-    # 前端点「中断 / 停止」时靠它定位 ComfyUI 里那个任务
-    turn = _agent_tools.begin_turn(canvas_id)
     timeout = aiohttp.ClientTimeout(sock_connect=15, sock_read=180)
     # 思考模式是模型级开关：只有这个模型被标记过才发 enable_thinking，
     # 没标记 = 一个参数都不带，完全走上游模型自己的默认行为
@@ -1502,12 +1537,28 @@ async def agent_chat(request):
                         # 会把连接掐掉，前端只看到「连接中断」。定期写一个 SSE 注释帧续命
                         stop_ping = asyncio.Event()
                         pinger = asyncio.create_task(_keepalive(resp, stop_ping))
+                        started_at = time.monotonic()
+
+                        # 进度帧：ComfyUI 的 /ws 采样进度 + 队列位置，前端按它画进度条。
+                        # 生成可能跑几分钟，只有「正在跑」没有百分比，用户会以为卡死
+                        async def push_progress(info):
+                            try:
+                                await resp.write(
+                                    sse({"progress": {"id": call_id, **(info or {})}})
+                                )
+                            except Exception:
+                                # 连接断了：exec_generate 那边的 /history 轮询会照常收尾
+                                pass
+
                         try:
-                            ok, payload = await _agent_tools.exec_generate(args, request, turn=turn)
+                            ok, payload = await _agent_tools.exec_generate(
+                                args, request, turn=turn, on_progress=push_progress
+                            )
                         finally:
                             stop_ping.set()
                             pinger.cancel()
                             await asyncio.gather(pinger, return_exceptions=True)
+                        elapsed = time.monotonic() - started_at
                         gen_error = ""
                         if ok:
                             await resp.write(
@@ -1568,6 +1619,7 @@ async def agent_chat(request):
                                         "error": gen_error,
                                         "detail": (
                                             f"{payload['workflow']} · {len(payload['images'])} 张图"
+                                            f" · {elapsed:.1f}s"
                                             if ok
                                             else ""
                                         ),
