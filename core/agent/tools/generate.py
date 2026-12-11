@@ -7,6 +7,7 @@
 import asyncio
 import inspect
 import json
+import random
 import time
 import uuid
 
@@ -59,6 +60,45 @@ def _pick_prompt_field(fields):
 
 # 采样进度最小推送间隔：ComfyUI 每一步都发一帧，原样转成 SSE 会把流刷爆
 _PROGRESS_MIN_INTERVAL = 0.4
+
+
+def _random_int(field):
+    """按字段的 min / max 取一个随机整数，范围和画布上的骰子一致"""
+    def bound(raw, fallback):
+        try:
+            number = int(float(raw))
+        except (TypeError, ValueError):
+            return fallback
+        return number
+
+    lo = max(0, bound(field.get("min"), 0))
+    hi = bound(field.get("max"), 4294967295)
+    if hi < lo:
+        hi = lo
+    return random.randint(lo, hi)
+
+
+def _roll_random_seeds(fields, params, explicit):
+    """随机种子：默认每次生成换一个，和画布上「骰子开着」的行为一致。
+
+    不改的话，工作流 JSON 里写死的那个种子会被无限复用——
+    一旦那个种子在某个分辨率下必然出坏图（Qwen2.1 turbo 上就有这种组合），
+    agent 就会每次生成都花，而画布上因为每次都随机反而碰不到。
+
+    explicit 是模型这次主动传了值的字段 key；用户说「用这个种子」时必须尊重它，
+    所以只要模型给了就原地不动。返回 {显示名: 本次实际用的种子}，回给模型核对。
+    """
+    rolled = {}
+    for field in fields:
+        if field.get("type") != "random":
+            continue
+        key = str(field.get("key") or "")
+        if not key or key in explicit:
+            continue
+        seed = _random_int(field)
+        params.setdefault(field["nodeId"], {})[key] = seed
+        rolled[field.get("label") or key] = seed
+    return rolled
 
 
 def _ws_url(origin):
@@ -248,6 +288,10 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
     # 额外参数：键可以是字段 key，也可以是界面上显示的名字
     extra = args.get("params")
     ignored = []
+    # 这次实际喂了图的字段 key：用来判断「该不该提醒模型它没挂图」
+    fed_images = set()
+    # 模型这次主动传了值的字段 key：随机种子只在这些之外重新抽
+    explicit = set()
     if isinstance(extra, dict):
         for key, value in extra.items():
             field = next((f for f in fields if f["key"] == key or f["label"] == key), None)
@@ -264,6 +308,14 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
             if field.get("type") == "image_list" and isinstance(fitted, list):
                 fitted = json.dumps(fitted, ensure_ascii=False)
             params.setdefault(field["nodeId"], {})[field["key"]] = fitted
+            explicit.add(field["key"])
+            # 记下这次真正给了值的图片字段：warning 要按实际内容判断，
+            # 只看 params 里有没有这个键会被「传了空字符串」骗过去
+            if field.get("type") in ("image", "image_list") and fitted not in ("", [], None):
+                fed_images.add(field["key"])
+
+    # 随机种子：模型没显式指定就重新抽一个（模型显式传了 = 用户要固定种子，保持不动）
+    rolled_seeds = _roll_random_seeds(fields, params, explicit)
 
     _apply_params(workflow, params)
     _apply_media_params(workflow, name)
@@ -335,4 +387,18 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
         return False, {
             "error": "跑完了但没有产物：检查工作流末尾有没有 SaveImage / SaveVideo 这类保存节点"
         }
-    return True, {"workflow": name, "images": images, "texts": texts, "ignored": ignored}
+    # 工作流有图片输入、这次却一张没挂：多半是用户让「用这张图去改」而模型只填了提示词。
+    # 不自动帮它塞图（那会把文生图也改成图生图），只把事实回给模型，让它自己判断要不要补跑
+    payload = {"workflow": name, "images": images, "texts": texts, "ignored": ignored}
+    # 实际用的种子回给模型：用户说「就用这个种子再跑一张」时有据可依，
+    # 也让「这张是哪个种子出的」在对话里可追溯
+    if rolled_seeds:
+        payload["seed"] = rolled_seeds
+    image_fields = [f["key"] for f in fields if f.get("type") in ("image", "image_list")]
+    if image_fields and not fed_images:
+        payload["warning"] = (
+            f"这次没有给工作流「{name}」传任何图片（图片字段：{'、'.join(image_fields)}），"
+            "所以是按纯文生图跑的。如果用户本来是要用某张已有的图来编辑 / 参考，"
+            "这次的结果不对，需要带上那张图的文件名重跑一次。"
+        )
+    return True, payload

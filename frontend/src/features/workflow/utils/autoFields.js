@@ -67,9 +67,12 @@ export function autoFieldsOf(workflow) {
     const handled = new Set();
 
     const byNode = AUTO_NODES[classType];
-    if (byNode && byNode.key in inputs && !Array.isArray(inputs[byNode.key])) {
+    // image_list 的初值常见是空数组 []：它仍然是「可挂图」的字段，空着也该暴露到画布上，
+    // 否则这个工作流看起来就没有图片输入。其它类型（如 lora_bundle）保持原判据
+    const emptyListOk = byNode && byNode.type === "image_list" && Array.isArray(inputs[byNode.key]);
+    if (byNode && byNode.key in inputs && (!Array.isArray(inputs[byNode.key]) || emptyListOk)) {
       const value = inputs[byNode.key];
-      if (value !== null && typeof value !== "object") {
+      if (emptyListOk || (value !== null && typeof value !== "object")) {
         const field = {
           nodeId: String(nodeId),
           key: byNode.key,

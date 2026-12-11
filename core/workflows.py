@@ -116,6 +116,21 @@ def _load_fields(name):
     return [item for item in fields if isinstance(item, dict)] if isinstance(fields, list) else []
 
 
+def _is_link(value, workflow):
+    """这个输入是不是一条连线 [上游节点id, 输出序号]。
+
+    连线在图里没有具体值，不能当作可配置字段；真正的字面量列表
+    （比如 ImagePicker 的 image_paths）不该被误判成连线。
+    """
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[0], str)
+        and isinstance(workflow, dict)
+        and value[0] in workflow
+    )
+
+
 def _clean_fields(raw, workflow):
     """只保留工作流里真实存在、且是字面量（不是连线）的输入"""
     cleaned = []
@@ -137,12 +152,21 @@ def _clean_fields(raw, workflow):
         if field_type not in _FIELD_TYPES:
             field_type = "text"
         value = (node.get("inputs") or {}).get(key)
+        # 连线是 [上游节点id, 输出序号]，不是值；这种字段一律不可配
+        if _is_link(value, workflow):
+            continue
         # 边界框的 editor_state 本身就是对象；其他字段仍然是字面量
         if field_type == "bbox":
             if not isinstance(value, dict):
                 continue
         elif isinstance(value, (list, dict)):
-            continue
+            # 图像列表在节点里可能是裸数组（ImagePicker 的 image_paths 初值就是 []）。
+            # 早先一律按「不是字面量」丢掉，结果空列表的工作流在 inspect 里看不到图片字段，
+            # 模型不知道还能挂图，用户让它「用这张图去改」时就只能纯文生图。
+            if field_type == "image_list" and isinstance(value, list):
+                value = list(value)
+            else:
+                continue
         marker = (node_id, key)
         if marker in seen:
             continue

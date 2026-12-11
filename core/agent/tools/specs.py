@@ -260,7 +260,9 @@ TOOL_SPECS = [
                         "type": "object",
                         "description": (
                             "其他参数都放这里：开关 / 时长 / 分辨率 / 参考视频 / 图片素材等，"
-                            "键用 inspect 返回的 key 或中文 label，值用界面上的原文"
+                            "键用 inspect 返回的 key 或中文 label，值用界面上的原文。"
+                            "随机种子（random 类型）不用传：不传就会每次重新随机；"
+                            "只有用户明确要求固定某个种子时才传"
                         ),
                     },
                     "timeout": {"type": "integer", "description": "可选：最长等待秒数，默认 600（视频类任务可能要更久）"},
