@@ -7,7 +7,7 @@
 import { inject } from "vue";
 import { toast } from "../../shared/useToast.js";
 import { fetchAssets } from "../library/api.js";
-import { fetchWorkflowFields } from "../../shared/api/workflows.js";
+import { loadWorkflowFields } from "../../shared/useWorkflowFields.js";
 import { reportToolResult, stopAgent } from "./api.js";
 
 export function useAgentTools() {
@@ -127,11 +127,25 @@ async function executeTool(name, args) {
       // 直接复用同名节点，避免画布上出现两个同名节点、后续按名字操作时命中错的那个
       const wanted = String(args.title || "").trim();
       const key = wanted ? normTitle(wanted) : "";
-      const existing = key
+      let existing = key
         ? (graph.nodes?.value || []).find(
             (n) => n.type === "workflow" && normTitle(n.data?.title) === key
           )
         : null;
+      // 严格同名没命中时再放宽一次：模型常把「反推」写成「反推工作流」，
+      // 严格相等认不出，就会在画布上多建一个节点、多跑一遍工作流。
+      // 只在唯一命中时才复用：多个候选说明确实有两个不同节点，宁可新建也不猜
+      if (!existing && key) {
+        const loose = (graph.nodes?.value || []).filter((n) => {
+          if (n.type !== "workflow") return false;
+          const title = normTitle(n.data?.title);
+          if (!title) return false;
+          // 指定了工作流就必须绑同一条，否则「画布」会把「画布(视频)」并掉
+          if (args.workflow && n.data?.workflow && n.data.workflow !== args.workflow) return false;
+          return title.includes(key) || key.includes(title);
+        });
+        if (loose.length === 1) existing = loose[0];
+      }
       if (existing) {
         const target = graph.findNode?.(existing.id) || existing;
         if (args.workflow) {
@@ -172,8 +186,10 @@ async function executeTool(name, args) {
       const node = findNodeByTitle(args.nodeTitle);
       if (!node) throw nodeNotFound(args.nodeTitle);
       // 先拿到字段定义再写：下拉框要按 options 校准，数字字段要转成数字，
-      // 直接写原值会在运行时被 ComfyUI 校验拒掉，而且报错看不出是哪个字段
-      const fields = await fetchWorkflowFields(node.data.workflow);
+      // 直接写原值会在运行时被 ComfyUI 校验拒掉，而且报错看不出是哪个字段。
+      // 必须用 loadWorkflowFields：接口回的是 { fields, previewNodes }，
+      // 直接拿响应体当数组会在这一步抛「fields.find is not a function」
+      const fields = await loadWorkflowFields(node.data.workflow);
       const target = fields.find((f) => f.key === args.field || f.label === args.field);
       if (!target) throw new Error(`节点「${args.nodeTitle}」没有字段「${args.field}」`);
       const value = fitFieldValue(target, args.value);
@@ -190,13 +206,19 @@ async function executeTool(name, args) {
       // mode=rerun：原地重跑，先丢弃节点上已有的产物，新结果覆盖回该节点。
       // 否则（默认 dispatch）和画布上点运行一致：有产物就派发下游，原节点保留
       const rerun = String(args.mode || "").trim() === "rerun";
+      const ownCount = (node.data?.media || []).length;
       if (rerun) {
         graph.setNodeMedia?.(node.id, []);
         graph.runShotNode(node.id);
-        return { ok: true, message: `已原地重跑「${args.nodeTitle}」，原有产物已丢弃，新结果会覆盖到该节点` };
+        // 节点本来是空的时候没有「产物被丢弃」这回事，说成丢弃只会让人以为删了东西
+        return {
+          ok: true,
+          message: ownCount
+            ? `已原地重跑「${args.nodeTitle}」，原有 ${ownCount} 张产物已丢弃，新结果会覆盖到该节点`
+            : `已提交运行「${args.nodeTitle}」，结果会填到这个节点`,
+        };
       }
       const inPlace = !!node.data?.fromPreprocess;
-      const ownCount = (node.data?.media || []).length;
       const inputCount = (node.data?.inputMedia || []).length;
       const targetId = !inPlace && ownCount ? graph.spawnChildNode(node.id) : node.id;
       graph.runShotNode(targetId);

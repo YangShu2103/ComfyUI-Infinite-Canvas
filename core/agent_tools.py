@@ -60,60 +60,60 @@ TOOL_SPECS = [
     {
         "type": "function",
         "function": {
-            "name": "list_nodes",
-            "description": "列出当前画布上的所有节点（名称、类型、绑定的工作流、已有参数）。回答「画布上有什么」类问题时先调这个。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_node",
-            "description": "读取画布上某个节点的详情：绑定的工作流、当前参数值、输入素材、运行状态。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "nodeTitle": {"type": "string", "description": "节点名称（title）"}
-                },
-                "required": ["nodeTitle"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_workflows",
-            "description": "列出可用的 ComfyUI 工作流名称。建节点或换工作流前可先查。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_workflow_fields",
-            "description": "读取某个工作流暴露给用户填写的字段（提示词、种子、步数等）及其类型。设置参数前用它确认真实字段名。",
-            "parameters": {
-                "type": "object",
-                "properties": {"workflow": {"type": "string", "description": "工作流名称"}},
-                "required": ["workflow"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_assets",
+            "name": "inspect",
             "description": (
-                "列出素材库里的文件（图片 / 视频 / 音频 / 文本），可按文件名关键字过滤。"
-                "挂载或展示素材前用它确认真实文件名。"
-                "用户上传的素材在 input 目录（默认），工作流产出的图 / 视频在 output 目录（type 传 output）。"
+                "查看信息，只读、不改画布。要看的都塞进同一个调用：targets 选类型，"
+                "后面的列表填具体名字；名字留空就返回该类型的全量列表。"
+                "同一个请求不要为这几件事反复调用这个工具，同一类有好几个也一次填进列表。\n"
+                "canvas：画布上的节点与连线；\n"
+                "node：节点的参数与素材（要填 nodes）；\n"
+                "workflow：填了 workflows 返回这些工作流的可填字段，不填就只列名字；\n"
+                "prompt：提示词库，填了 prompts 返回完整原文，不填出列表（可用 query / prompt_type 过滤）；\n"
+                "assets：素材库文件，按修改时间倒序带 1 起始的 index，和素材库面板顺序一致——"
+                "用户说「第 N 张」就把 index 填 N，不要自己数。\n"
+                "directories 只对 assets 生效：input 是用户上传的素材（默认），output 是工作流产物，"
+                "两边都要看就一起填。文本文件（.txt / .json，比如反推产物）的正文会直接带在文件条目里。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "文件名关键字，可留空"},
-                    "type": {"type": "string", "enum": ["input", "output"], "description": "素材目录，默认 input"},
+                    "targets": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["canvas", "node", "workflow", "prompt", "assets"]},
+                        "description": '要看的内容，可多选，例如 ["workflow", "assets"]',
+                    },
+                    "nodes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "targets 含 node 时的节点标题，可填多个",
+                    },
+                    "workflows": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "工作流名称，可填多个：填了返回字段，不填只列名字",
+                    },
+                    "prompts": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "提示词名字，可填多个，返回完整原文",
+                    },
+                    "query": {"type": "string", "description": "assets / prompt 的文件名或正文关键字"},
+                    "prompt_type": {
+                        "type": "string",
+                        "enum": ["通用", "风格模块", "反推模版"],
+                        "description": "提示词类型过滤",
+                    },
+                    "directories": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["input", "output"]},
+                        "description": "assets 目录，默认 input，input 和 output 可以一起填",
+                    },
+                    "index": {
+                        "type": "integer",
+                        "description": "assets：只看第 N 个（从 1 开始，按修改时间倒序），只能配单个目录用",
+                    },
                 },
+                "required": ["targets"],
             },
         },
     },
@@ -122,9 +122,9 @@ TOOL_SPECS = [
         "function": {
             "name": "view_asset",
             "description": (
-                "看素材库里某张图的实际画面（画里有什么、人物长相、颜色、构图）。"
-                "只在需要判断图片内容时用，比如「哪张是老人肖像」「这张什么风格」。"
-                "只返回缩略图，一次看一张，每次对话最多看 4 张。"
+                "看素材库里某个文件的实际内容。图片返回画面缩略图（画里有什么、人物长相、颜色、构图）；"
+                "文本文件（.txt / .json，比如反推、打标工作流的产物）直接返回完整正文。"
+                "只在需要判断图片内容或读取文本正文时用，一次一个文件，每次对话最多看 4 张图。"
                 "如果只是要把图交给工作流当输入，直接用文件名，不需要调用它。"
             ),
             "parameters": {
@@ -132,7 +132,7 @@ TOOL_SPECS = [
                 "properties": {
                     "filename": {
                         "type": "string",
-                        "description": "素材库里真实存在的图片文件名，先用 list_assets 确认",
+                        "description": "素材库里真实存在的图片文件名，先用 inspect（targets 选 assets）确认",
                     },
                     "type": {
                         "type": "string",
@@ -141,30 +141,6 @@ TOOL_SPECS = [
                     },
                 },
                 "required": ["filename"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_prompts",
-            "description": (
-                "查用户收藏的提示词库。用户说「我之前收藏的提示词」「用我常用的那个风格」"
-                "「库里那条反推模版」时用它，不要凭空编提示词。"
-                "不传 name 时返回名字 + 类型 + 前 200 字预览；"
-                "传 name 则返回那一条的完整原文（要用原文去跑图时先这样取）。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "提示词名字，可只写一部分；传了就返回完整原文"},
-                    "query": {"type": "string", "description": "按名字或正文关键字过滤列表，可留空"},
-                    "type": {
-                        "type": "string",
-                        "enum": ["通用", "风格模块", "反推模版"],
-                        "description": "按收藏类型过滤，可留空",
-                    },
-                },
             },
         },
     },
@@ -209,7 +185,7 @@ TOOL_SPECS = [
         "type": "function",
         "function": {
             "name": "set_param",
-            "description": "设置节点工作流的某个参数。field 必须是 get_workflow_fields 返回的真实字段名，不要编造。",
+            "description": "设置节点工作流的某个参数。field 必须是 inspect（targets 选 workflow）返回的真实字段名，不要编造。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -283,7 +259,7 @@ TOOL_SPECS = [
         "type": "function",
         "function": {
             "name": "attach_media",
-            "description": "把素材库里的某个文件挂到节点作为输入素材。filename 必须是 list_assets 返回的真实文件名。",
+            "description": "把素材库里的某个文件挂到节点作为输入素材。filename 必须是 inspect（targets 选 assets）返回的真实文件名。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -300,9 +276,14 @@ TOOL_SPECS = [
         "function": {
             "name": "generate",
             "description": (
-                "直接调用 ComfyUI 工作流生成内容（出图 / 跑视频 / 改图），产物会自动显示在对话里。"
-                "用户说「画一张…」「生成…」「帮我跑一段…」时用它。"
-                "它只生成、不动画布：不建节点、不连线。要往画布上放东西请用 add_node 那组工具。"
+                "直接调用 ComfyUI 工作流生成内容（出图 / 跑视频 / 续写视频 / 改图），产物直接显示在对话里。"
+                "用户要的是「一个产物」时都用它：画一张、生成一段、续写 / 延长这个视频、改成某风格、"
+                "用某个工作流出结果。"
+                "工作流的其它字段（开关 / 时长 / 分辨率 / 参考视频 / 图片素材）用 params 一起传，"
+                "键填 inspect（targets 选 workflow）返回的 key 或中文 label 都行，素材字段直接填文件名。"
+                "所以「用 X 工作流续写这个视频，打开续写开关，提示词填跳舞，5 秒，0.2 分辨率」"
+                "就是一个 generate 调用，不要先 add_node + set_param + attach_media 再 run_node。"
+                "它只生成、不动画布：不建节点、不连线。只有用户明确要改画布时才用 add_node 那组工具。"
                 "生成要几十秒到几分钟，一次只调用一次，不要为了「多试几张」连续调用。"
             ),
             "parameters": {
@@ -311,11 +292,14 @@ TOOL_SPECS = [
                     "prompt": {"type": "string", "description": "提示词，会填进工作流的主提示词字段"},
                     "workflow": {
                         "type": "string",
-                        "description": "工作流名称。不填就用列表第一个；不确定先调 list_workflows",
+                        "description": "工作流名称。不填就用列表第一个；不确定先用 inspect（targets 选 workflow）列出来",
                     },
                     "params": {
                         "type": "object",
-                        "description": "可选：其他参数，键用字段名（get_workflow_fields 返回的 key 或 label）",
+                        "description": (
+                            "其他参数都放这里：开关 / 时长 / 分辨率 / 参考视频 / 图片素材等，"
+                            "键用 inspect 返回的 key 或中文 label，值用界面上的原文"
+                        ),
                     },
                     "timeout": {"type": "integer", "description": "可选：最长等待秒数，默认 600（视频类任务可能要更久）"},
                 },
@@ -331,7 +315,7 @@ TOOL_SPECS = [
             "description": (
                 "把素材库里已有的文件（图片 / 视频 / 音频 / 文本）直接显示在对话里，不重新生成。"
                 "用户说「发给我」「贴出来看看」「把刚才那张给我」「让我看看」时用它。"
-                "filename 必须是 list_assets 返回的真实文件名；不确定就先调 list_assets 查"
+                "filename 必须是 inspect（targets 选 assets）返回的真实文件名；不确定就先 inspect 查"
                 "（工作流产出的图在 output 目录，type 传 output）。"
             ),
             "parameters": {
@@ -461,6 +445,9 @@ def tool_specs(names=None):
 # 原样塞进上下文只会白占 token，够它认出该填哪个就行
 _SELECT_MAX_OPTIONS = 24
 
+# list_assets 的 index 必须和素材库面板的排列对得上，否则「第二张」会指错文件
+_ASSET_ORDER = "按修改时间倒序（最新的在前），与素材库面板一致"
+
 
 def _fit_field_value(field, value):
     """把模型给的值对齐到字段的真实取值，返回 (value, error)。
@@ -520,6 +507,22 @@ def is_view_tool(name):
     return name in VIEW_TOOLS
 
 
+# 同一轮里可以并发执行的读工具：彼此没有依赖，串行只是白等
+_PARALLEL_READ = {
+    "inspect",
+    "list_nodes",
+    "get_node",
+    "list_workflows",
+    "get_workflow_fields",
+    "list_assets",
+    "list_prompts",
+}
+
+
+def is_parallel_read_tool(name):
+    return name in _PARALLEL_READ
+
+
 # ---------------------------------------------------------------- 读类工具执行
 
 def _snapshot():
@@ -535,8 +538,125 @@ def _find_node(title):
     return None
 
 
+def _as_list(value):
+    """列表参数归一：老调用可能还是单个字符串，统一成去掉空项的字符串列表"""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _exec_inspect(args):
+    """inspect 按目标转发给合并前的读工具。
+
+    对模型只暴露一个工具，内部仍复用各自实现，避免两份逻辑慢慢走偏。
+    每类都能一次填多个：一次只查一样的话，模型只能拆成十几个调用，
+    对模型是多轮往返，对用户是一屏标签。
+    """
+    targets = args.get("targets")
+    if isinstance(targets, str):
+        targets = [targets]
+    if not isinstance(targets, list):
+        targets = ["canvas"]
+
+    nodes = _as_list(args.get("nodes") or args.get("node"))
+    workflows = _as_list(args.get("workflows") or args.get("workflow"))
+    prompts = _as_list(args.get("prompts") or args.get("prompt"))
+    directories = _as_list(args.get("directories") or args.get("directory")) or ["input"]
+    index = args.get("index")
+    if index is not None and len(directories) > 1:
+        return False, {"error": "index 只能配一个目录用；要 input 和 output 都看就别填 index"}
+
+    out = {}
+    for raw in targets:
+        target = str(raw or "").strip().lower()
+        if target == "canvas":
+            ok, data = exec_read_tool("list_nodes", {})
+            key = "canvas"
+        elif target == "node":
+            if not nodes:
+                return False, {"error": "targets 含 node 时要同时填 nodes（节点标题）"}
+            collected = []
+            for title in nodes:
+                ok, data = exec_read_tool("get_node", {"nodeTitle": title})
+                if not ok:
+                    return False, data
+                collected.append(data)
+            data = collected[0] if len(collected) == 1 else collected
+            key = "node"
+        elif target == "workflow":
+            # 名字列表一起带上：模型往往「先看有哪些、再看某一个的字段」，
+            # 分两次调用只是让它多等一轮
+            ok, listing = exec_read_tool("list_workflows", {})
+            if not ok:
+                return False, listing
+            out["workflows"] = listing.get("workflows") or []
+            if not workflows:
+                continue
+            details = []
+            for name in workflows:
+                ok, data = exec_read_tool("get_workflow_fields", {"workflow": name})
+                if not ok:
+                    return False, data
+                details.append(data)
+            out["workflowFields"] = details
+            continue
+        elif target == "prompt":
+            if prompts:
+                items = []
+                for name in prompts:
+                    ok, data = exec_read_tool("list_prompts", {"name": name})
+                    if not ok:
+                        return False, data
+                    items.append(data)
+                data = items[0] if len(items) == 1 else {"prompts": items}
+            else:
+                ok, data = exec_read_tool(
+                    "list_prompts",
+                    {"query": args.get("query") or "", "type": args.get("prompt_type") or ""},
+                )
+            key = "prompt"
+        elif target == "assets":
+            pools = {}
+            for directory in directories:
+                ok, data = exec_read_tool(
+                    "list_assets",
+                    {
+                        "type": "output" if directory == "output" else "input",
+                        "query": args.get("query") or "",
+                        "index": index,
+                    },
+                )
+                if not ok:
+                    return False, data
+                pools[directory] = data
+            data = next(iter(pools.values())) if len(pools) == 1 else pools
+            key = "assets"
+        else:
+            continue
+        # 任一目标失败就整体返回失败：错误混在成功结果里，模型容易直接忽略
+        if not ok:
+            return False, data
+        out[key] = data
+
+    if not out:
+        return False, {
+            "error": "targets 里没有可识别的目标，可选 canvas / node / workflow / prompt / assets"
+        }
+    # 只查一个目标时直接返回它本身，少一层嵌套，模型也少一次理解成本。
+    # 工作流名字列表例外：留着 {"workflows": [...]} 这层，和「只有名字」区分开
+    if len(out) == 1:
+        only_key = next(iter(out))
+        if only_key != "workflows":
+            return True, out[only_key]
+    return True, out
+
+
 def exec_read_tool(name, args):
     """执行读类工具，返回 (ok, result_dict)。结果会被 json 序列化后回给模型。"""
+    if name == "inspect":
+        return _exec_inspect(args)
     if name == "list_nodes":
         nodes = _snapshot().get("nodes", [])
         edges = _snapshot().get("edges", [])
@@ -617,16 +737,68 @@ def exec_read_tool(name, args):
         }
 
     if name == "list_assets":
+        from .paths import _dir_for_type
+
         kind = args.get("type") or "input"
         query = (args.get("query") or "").lower()
         items = _list_assets(kind)
         if query:
             items = [i for i in items if query in i["filename"].lower()]
+        total = len(items)
+        numbered = [
+            {
+                "index": pos,
+                "filename": i["filename"],
+                "subfolder": i.get("subfolder", ""),
+                "type": i.get("type"),
+                "category": i.get("category"),
+            }
+            for pos, i in enumerate(items, start=1)
+        ]
+
+        def with_text(entry, limit):
+            """文本类素材把正文一起带上。
+
+            反推 / 打标这类工作流的产物就是 output 下的 .txt，只回文件名的话
+            模型还得再调一次 view_asset 才能拿到文字，白多一轮往返。
+            """
+            if entry.get("category") != "text":
+                return entry
+            path = os.path.join(_dir_for_type(kind), entry["subfolder"], entry["filename"])
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    text = handle.read(limit + 1)
+            except OSError:
+                return entry
+            entry["text"] = text[:limit]
+            if len(text) > limit:
+                entry["textTruncated"] = True
+            return entry
+
+        # 用户说的「第 N 张」按素材库面板的顺序（修改时间倒序）对号入座，
+        # 直接返回那一条，别让模型自己从列表里数（数错过就会去跑无关的操作）
+        wanted = args.get("index")
+        if isinstance(wanted, str) and wanted.strip().isdigit():
+            wanted = int(wanted.strip())
+        if isinstance(wanted, int) and not isinstance(wanted, bool):
+            if wanted < 1 or wanted > total:
+                return False, {"error": f"序号 {wanted} 超出范围，{kind} 目录共 {total} 个文件"}
+            return True, {
+                "total": total,
+                "order": _ASSET_ORDER,
+                "file": with_text(numbered[wanted - 1], 3000),
+            }
+        # 列表里只给最近两条文本带上正文：整屏文件都带会把上下文吃掉
+        shown = numbered[:20]
+        text_budget = 2
+        for entry in shown:
+            if text_budget and entry.get("category") == "text":
+                with_text(entry, 1500)
+                text_budget -= 1
         return True, {
-            "files": [
-                {"filename": i["filename"], "subfolder": i.get("subfolder", ""), "type": i.get("type")}
-                for i in items[:20]
-            ]
+            "total": total,
+            "order": _ASSET_ORDER,
+            "files": shown,
         }
 
     if name == "list_prompts":
@@ -723,7 +895,8 @@ def _thumb_data_url(path, limit=_VIEW_MAX_SIDE):
 
 
 def exec_view_asset(args):
-    """读一张素材图，返回 (ok, {"filename","dataUrl","width","height"} | {"error"})"""
+    """读一张素材图，返回 (ok, {"filename","dataUrl","width","height"} | {"filename","text"} | {"error"})
+    文本类素材直接返回内容，不转图片"""
     from .comfy import _output_kind
     from .paths import _dir_for_type
 
@@ -747,11 +920,23 @@ def exec_view_asset(args):
             kind = pool_kind
             break
     if hit is None:
-        return False, {"error": f"素材库里找不到「{wanted}」，先用 list_assets 确认真实文件名"}
-    if _output_kind(hit["filename"]) != "image":
-        return False, {"error": f"「{hit['filename']}」不是图片，看不了"}
+        return False, {"error": f"素材库里找不到「{wanted}」，先用 inspect（targets 选 assets）确认真实文件名"}
 
     path = os.path.join(_dir_for_type(kind), hit["subfolder"], hit["filename"])
+    category = hit.get("category") or _output_kind(hit["filename"])
+    # 反推这类工作流把结果存成 .txt，模型想「看一眼」时经常调到这里。
+    # 文本直接读内容回给它，比报「不是图片」有用
+    if category == "text":
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                return True, {"filename": hit["filename"], "text": handle.read(20000)}
+        except OSError as exc:
+            return False, {"error": f"读取「{hit['filename']}」失败：{exc}"}
+    # 素材库把图片分在 photo 类里（资产库的二级分类），别只认 image：
+    # 之前这里只比 "image"，模型每次想看 png 都被判成「不是图片」
+    if category not in ("image", "photo"):
+        label = {"video": "视频", "audio": "音频"}.get(category, category)
+        return False, {"error": f"「{hit['filename']}」不是图片（{label}），看不了"}
     try:
         # 超大文件先挡住：解码一张几百 MB 的 TIFF 会把服务拖死
         if os.path.getsize(path) > 50 * 1024 * 1024:
@@ -793,7 +978,7 @@ def exec_show_asset(args):
         return False, {"error": "没有指定文件名"}
 
     pool = _list_assets(kind)
-    images, texts, missing = [], [], []
+    images, texts, text_names, missing = [], [], [], []
     for name in names:
         base = name.rsplit("/", 1)[-1]
         hit = next((item for item in pool if item["filename"] == name), None)
@@ -811,6 +996,7 @@ def exec_show_asset(args):
                 path = os.path.join(_dir_for_type(hit.get("type", kind)), hit["subfolder"], hit["filename"])
                 with open(path, "r", encoding="utf-8", errors="replace") as handle:
                     texts.append(handle.read(20000))
+                text_names.append(hit["filename"])
             except OSError:
                 missing.append(name)
             continue
@@ -825,8 +1011,11 @@ def exec_show_asset(args):
         )
 
     if not images and not texts:
-        return False, {"error": f"素材库里找不到：{'、'.join(missing)}（先用 list_assets 确认真实文件名）"}
-    return True, {"title": "素材", "images": images, "texts": texts, "missing": missing}
+        return False, {"error": f"素材库里找不到：{'、'.join(missing)}（先用 inspect（targets 选 assets）确认真实文件名）"}
+    # 只有文本时用文件名当标题：一律叫「素材」的话，用户分不清
+    # 这是刚跑出来的东西还是库里某个旧 txt
+    title = "素材" if images else ("、".join(text_names[:3]) or "素材")
+    return True, {"title": title, "images": images, "texts": texts, "missing": missing}
 
 
 # ---------------------------------------------------------------- 生成类工具执行
@@ -865,7 +1054,7 @@ async def exec_generate(args, request, timeout_default=600, turn=None):
         return False, {"error": "还没有可用的工作流，请先在「工作流配置」里上传"}
     workflow = _read_workflow(name)
     if workflow is None:
-        return False, {"error": f"工作流「{name}」不存在，先调 list_workflows 确认名称"}
+        return False, {"error": f"工作流「{name}」不存在，先用 inspect（targets 选 workflow）确认名称"}
 
     fields = _clean_fields(_load_fields(name), workflow)
     params = {}

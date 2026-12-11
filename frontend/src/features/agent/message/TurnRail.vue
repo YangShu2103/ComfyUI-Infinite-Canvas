@@ -40,6 +40,9 @@ const props = defineProps({
   // 消息滚动容器：算当前轮、跳轮次都要读它的子节点位置和 scrollTop
   body: { type: Object, default: null },
 });
+// 跳轮次前通知一下：流式回复还在继续，父组件得先松开「贴底跟随」，
+// 否则平滑滚动途中新到的 delta 会把人又拽回底部
+const emit = defineEmits(["jump"]);
 
 // ---------------------------------------------------------------- 右侧轮次圆点
 // 每轮用户提问一颗点，长对话里用来定位 / 回跳。
@@ -126,6 +129,7 @@ function jumpToTurn(turn) {
   if (!body) return;
   const el = body.querySelector(`[data-msg-i="${turn.msgIndex}"]`);
   if (!el) return;
+  emit("jump");
   const top =
     el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 8;
   body.scrollTo({ top: Math.max(0, top), behavior: "smooth" });

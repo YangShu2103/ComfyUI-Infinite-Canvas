@@ -6,9 +6,9 @@
   </div>
   <div v-if="msg.role !== 'divider' && hasBubble(msg)" class="ap-bubble" :class="{ 'is-error': msg.error }">
     <!-- 附件缩略图：图片可点开新标签页看原图 -->
-    <div v-if="msg.images && msg.images.length" class="ap-attachments">
+    <div v-if="attachedImages(msg).length" class="ap-attachments">
       <a
-        v-for="(img, j) in msg.images"
+        v-for="(img, j) in attachedImages(msg)"
         :key="j"
         :href="img"
         target="_blank"
@@ -67,13 +67,15 @@
         </span>
       </template>
     </div>
-    <!-- 思考过程：默认折叠，流式期间自动展开 -->
-    <details v-if="msg.reasoning" class="ap-think" :open="msg.streaming && !msg.text">
-      <summary>思考过程</summary>
-      <div class="ap-think-body">{{ msg.reasoning }}</div>
-    </details>
+    <!-- 过程流：思考 + 工具调用按时间排成一块。流式期间自动展开、
+         实时写「正在思考…」「正在查看信息 · 工作流」，回复一开口就收成一行摘要 -->
+    <ProcessFlow :msg="msg" @toggle="emit('scroll')" />
     <!-- 正文：去掉 canvas_ops 代码块，只展示给用户看的部分 -->
-    <span v-if="msg.streaming && !msg.text && !msg.reasoning" class="ap-typing" aria-label="生成中">
+    <span
+      v-if="msg.streaming && !msg.text && !(msg.process && msg.process.length)"
+      class="ap-typing"
+      aria-label="生成中"
+    >
       <i /><i /><i />
     </span>
     <!-- 正文：普通段落直接铺在面板上；``` 围栏渲染成代码块（语言标签 + 复制） -->
@@ -116,8 +118,7 @@
       </template>
     </template>
     <span v-else-if="displayText(msg)" v-text="displayText(msg)" />
-    <!-- 工具调用轨迹：读类工具静默执行，点开能看到它这次实际拿到的内容 -->
-    <ToolTrace :trace="msg.toolTrace || []" :error="traceError(msg)" @toggle="emit('scroll')" />
+    <!-- 写操作确认卡：需要用户点头的节点操作挂在这里 -->
     <PendingOps
       v-if="msg.pendingOps && msg.pendingOps.length"
       :ops="msg.pendingOps"
@@ -174,7 +175,7 @@
 
 <script setup>
 import { toast } from "../../../shared/useToast.js";
-import { skillNameOf } from "../useAgent.js";
+import { skillNameOf, viewUrlOf } from "../useAgent.js";
 import {
   copyText,
   displayText,
@@ -183,11 +184,10 @@ import {
   msgParts,
   textMeta,
 } from "../utils/agentText.js";
-import { traceError } from "../utils/agentTools.js";
 // 文本卡片的图标 / 名字 / 行数体积和输入区共用，放全局
 import "../styles/files.css";
-// 工具轨迹 / 写操作确认卡 / 生成产物各自独立，消息卡片只负责按顺序摆好
-import ToolTrace from "./ToolTrace.vue";
+// 过程流 / 写操作确认卡 / 生成产物各自独立，消息卡片只负责按顺序摆好
+import ProcessFlow from "./ProcessFlow.vue";
 import PendingOps from "./PendingOps.vue";
 import ResultGrid from "./ResultGrid.vue";
 
@@ -200,6 +200,20 @@ defineProps({
 
 // 子块高度变了（展开轨迹、执行完工具）由父组件决定要不要重新贴底
 const emit = defineEmits(["scroll"]);
+
+// 用户发的图片地址：新消息只存文件引用（files 里的 filename / subfolder / type），
+// 这里拼成 /view 地址；老消息存的是 data URL，原样用。
+// 消息里不再带 base64，否则悬停就露一串 data:image/png;base64，会话文件也被撑大
+function attachedImages(msg) {
+  const list = [];
+  for (const f of msg.files || []) {
+    if (f.kind !== "image" || !f.ref || !f.ref.filename) continue;
+    list.push(viewUrlOf(f.ref));
+  }
+  // 有文件引用的（新消息、以及落了盘的老消息）一律走 /view 地址；
+  // data URL 只兜上传失败、没有引用的图
+  return list.length ? list : msg.images || [];
+}
 
 async function copyCode(text) {
   const ok = await copyText(text);
@@ -216,29 +230,6 @@ async function copyMsgText(msg) {
 </script>
 
 <style scoped>
-.ap-think {
-  margin-bottom: 6px;
-  color: var(--c-muted);
-  font-size: 11.5px;
-  line-height: 1.6;
-}
-
-.ap-think summary {
-  cursor: pointer;
-  user-select: none;
-  width: fit-content;
-}
-
-.ap-think-body {
-  margin-top: 4px;
-  padding: 6px 8px;
-  border-left: 2px solid var(--c-line-strong);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
 /* 操作确认卡 */
 
 .ap-msg {

@@ -13,6 +13,8 @@ const TOOL_LABELS = {
   connect_nodes: "连接节点",
   delete_node: "删除节点",
   attach_media: "挂载素材",
+  inspect: "查看信息",
+  // 合并进 inspect 之前的工具名，技能文件里可能还在用
   list_nodes: "查看画布节点",
   get_node: "读取节点详情",
   list_workflows: "查看工作流列表",
@@ -28,60 +30,153 @@ export function toolLabel(name) {
   return TOOL_LABELS[name] || name;
 }
 
-// 工具失败的原因：取第一条带 error 的失败记录，界面上留一行说明
-export function traceError(msg) {
-  const failed = (msg.toolTrace || []).find((t) => t.ok === false && t.error);
-  return failed ? failed.error : "";
+// inspect 一次查多个目标时，界面上要把英文 key 说成人话
+const INSPECT_TARGET_LABELS = {
+  canvas: "画布",
+  node: "节点",
+  workflow: "工作流",
+  prompt: "提示词库",
+  assets: "素材库",
+};
+
+/**
+ * 过程流里一行工具记录的说法：类别 + 具体目标。
+ * 流式期间显示成「正在查看信息 · 工作流 / 素材库」，结束后留在过程列表里。
+ */
+export function stepSummary(name, args) {
+  const opts = args || {};
+  const base = toolLabel(name);
+  const asList = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+
+  if (name === "inspect") {
+    const targets = asList(opts.targets).map((t) => INSPECT_TARGET_LABELS[t] || t);
+    return targets.length ? `${base} · ${targets.join(" / ")}` : base;
+  }
+  if (name === "generate") {
+    return opts.workflow ? `${base} · ${opts.workflow}` : base;
+  }
+  // 写类工具：带上节点名 / 素材名，和确认卡说的是同一件事
+  const nodeTitle = opts.nodeTitle || opts.title;
+  if (nodeTitle) return `${base} · ${nodeTitle}`;
+  if (opts.from && opts.to) return `${base} · ${opts.from} → ${opts.to}`;
+  if (opts.filename) return `${base} · ${opts.filename}`;
+  return base;
 }
 
-// 读类工具返回的内容 -> 展开时显示的几行文字。
-// 后端传的是瘦身后的 JSON 串，解析失败（被截断）就原样显示，至少不丢信息。
-// 按工具分别整理：用户点「查看工作流字段」想看的是字段名，不是 JSON 括号。
-export function traceText(name, detail) {
-  if (!detail) return "";
-  let data;
-  try {
-    data = JSON.parse(detail);
-  } catch {
-    return detail;
+// 过程块的标题：进行中写「正在…」，结束后收成一行摘要。
+// 消息里的折叠块和面板顶部的状态条共用这一套说法，别各写一套
+export function processStatus(process, streaming) {
+  const items = process || [];
+  if (streaming) {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.kind === "tool" && (item.state === "running" || item.state === "waiting")) {
+        const text = stepSummary(item.name, item.args);
+        return item.state === "waiting" ? `${text} · 等待确认` : `正在${text}`;
+      }
+    }
+    return "正在思考…";
   }
+  const tools = items.filter((item) => item.kind === "tool").length;
+  const think = items.some((item) => item.kind === "think" && String(item.text || "").trim());
+  if (tools && think) return `思考过程 · ${tools} 个操作`;
+  if (tools) return tools === 1 ? "1 个操作" : `${tools} 个操作`;
+  return "思考过程";
+}
+
+// inspect 一次查多个目标时，后端返回 { canvas, node, workflows, workflowFields, prompt, assets }
+const INSPECT_TITLES = {
+  canvas: "画布",
+  node: "节点",
+  workflows: "工作流",
+  workflowFields: "工作流字段",
+  prompt: "提示词库",
+  assets: "素材库",
+};
+
+// 按数据形状渲染，而不是按工具名：合并后的 inspect 和旧工具名返回同一种结构，
+// 形状判断只维护一份，也不会因为新增工具名漏掉渲染
+function renderPayload(data) {
   if (!data || typeof data !== "object") return String(data);
 
-  if (name === "list_workflows") {
-    const list = data.workflows || [];
-    return list.length ? list.map((w, i) => `${i + 1}. ${w}`).join("\n") : "（还没有工作流）";
+  // 一次查了好几个（多个节点 / 多个工作流）：逐个渲染，中间空一行
+  if (Array.isArray(data)) {
+    if (!data.length) return "（没有）";
+    if (data.every((item) => typeof item === "string")) {
+      return data.map((item, i) => `${i + 1}. ${item}`).join("\n");
+    }
+    return data.map((item) => renderPayload(item)).join("\n\n");
   }
-  if (name === "list_assets") {
-    const files = data.files || [];
-    if (!files.length) return "（没找到文件）";
-    return files
-      .map((f) => `${f.filename}${f.subfolder ? `（${f.subfolder}）` : ""} · ${f.type}`)
+
+  if (Array.isArray(data.workflowFields)) {
+    return data.workflowFields.map((w) => `${w.workflow}\n${renderPayload(w)}`).join("\n\n");
+  }
+
+  if (Array.isArray(data.workflows)) {
+    return data.workflows.length
+      ? data.workflows.map((w, i) => `${i + 1}. ${w}`).join("\n")
+      : "（还没有工作流）";
+  }
+
+  if (Array.isArray(data.files)) {
+    if (!data.files.length) return "（没找到文件）";
+    return data.files
+      .map((f) => {
+        const line = `${f.index ? `${f.index}. ` : ""}${f.filename}${f.subfolder ? `（${f.subfolder}）` : ""} · ${f.type}`;
+        return typeof f.text === "string" ? `${line}\n${f.text}` : line;
+      })
       .join("\n");
   }
-  if (name === "get_workflow_fields") {
-    const fields = data.fields || [];
-    if (!fields.length) return `（${data.workflow || "该工作流"} 没有暴露字段）`;
-    return fields.map((f) => `${f.label || f.key}｜${f.key}｜${f.type}`).join("\n");
+  if (data.file) {
+    const f = data.file;
+    const line = `${f.index}. ${f.filename}${f.subfolder ? `（${f.subfolder}）` : ""} · ${f.type}`;
+    return typeof f.text === "string" ? `${line}\n${f.text}` : line;
   }
-  if (name === "list_prompts") {
-    // 列表：名字（类型）+ 前 200 字预览；按名字取单条时回来的是完整原文
-    const list = data.prompts || [];
-    if (list.length) {
-      return list
-        .map((p) => `${p.name}（${p.type}）${p.preview ? `\n  ${p.preview}` : ""}`)
-        .join("\n");
+
+  // input / output 两个目录一起查：分组显示
+  if (data.input || data.output) {
+    return ["input", "output"]
+      .filter((key) => data[key])
+      .map((key) => `${key} 目录\n${renderPayload(data[key])}`)
+      .join("\n\n");
+  }
+
+  if (Array.isArray(data.fields)) {
+    if (!data.fields.length) return `（${data.workflow || "该工作流"} 没有暴露字段）`;
+    return data.fields.map((f) => `${f.label || f.key}｜${f.key}｜${f.type}`).join("\n");
+  }
+
+  // 提示词原文 / view_asset 读到的文本：直接展开内容
+  if (typeof data.text === "string") {
+    return `${data.name || data.filename || "内容"}${data.type ? `（${data.type}）` : ""}\n${data.text}`;
+  }
+
+  if (Array.isArray(data.prompts)) {
+    // 列表只给名字（类型）+ 前 120 字预览；按名字取单条（或几条）时回来的是完整原文
+    if (data.prompts.length) {
+      return data.prompts
+        .map((p) =>
+          typeof p.text === "string"
+            ? `《${p.name}》（${p.type}）\n${p.text}`
+            : `${p.name}（${p.type}）${p.preview ? `\n  ${p.preview}` : ""}`
+        )
+        .join("\n\n");
     }
-    if (data.text) return `${data.name || "提示词"}（${data.type || ""}）\n${data.text}`;
     return "（提示词库还是空的）";
   }
-  if (name === "list_nodes") {
-    const nodes = data.nodes || [];
-    if (!nodes.length) return "（画布上还没有节点）";
-    return nodes
-      .map((n) => `${n.title} · ${n.type}${n.workflow ? ` · ${n.workflow}` : ""}`)
-      .join("\n");
+
+  if (Array.isArray(data.nodes)) {
+    if (!data.nodes.length) return "（画布上还没有节点）";
+    const lines = data.nodes.map(
+      (n) => `${n.title} · ${n.type}${n.workflow ? ` · ${n.workflow}` : ""}`
+    );
+    if (Array.isArray(data.connections) && data.connections.length) {
+      lines.push(`连线：${data.connections.map((c) => `${c.from} → ${c.to}`).join("，")}`);
+    }
+    return lines.join("\n");
   }
-  if (name === "get_node") {
+
+  if (data.title || data.params) {
     const lines = [`${data.title || data.id || "节点"}${data.type ? ` · ${data.type}` : ""}`];
     if (data.workflow) lines.push(`工作流：${data.workflow}`);
     for (const [nodeId, fields] of Object.entries(data.params || {}).slice(0, 6)) {
@@ -95,19 +190,51 @@ export function traceText(name, detail) {
     }
     return lines.join("\n");
   }
+
   return JSON.stringify(data, null, 2);
+}
+
+// 读类工具返回的内容 -> 展开时显示的几行文字。
+// 后端传的是瘦身后的 JSON 串，解析失败（被截断）就原样显示，至少不丢信息。
+export function traceText(name, detail) {
+  if (!detail) return "";
+  let data;
+  try {
+    data = JSON.parse(detail);
+  } catch {
+    return detail;
+  }
+  if (!data || typeof data !== "object") return String(data);
+
+  if (name === "inspect") {
+    const parts = Object.keys(INSPECT_TITLES)
+      .filter((key) => data[key] !== undefined)
+      .map((key) => `${INSPECT_TITLES[key]}\n${renderPayload(data[key])}`);
+    if (parts.length) return parts.join("\n\n");
+  }
+  return renderPayload(data);
 }
 
 // 工具参数的一句话描述（确认卡用）
 export function toolArgsDesc(name, args) {
   switch (name) {
-    case "add_node": return `「${args.title || "未命名"}」${args.prompt ? "，提示词已备" : ""}`;
-    case "set_prompt": return `「${args.nodeTitle}」提示词`;
-    case "set_param": return `「${args.nodeTitle}」${args.field} = ${args.value}`;
-    case "run_node": return `运行「${args.nodeTitle}」`;
-    case "connect_nodes": return `「${args.from}」→「${args.to}」`;
-    case "delete_node": return `删除「${args.nodeTitle}」`;
-    case "attach_media": return `「${args.nodeTitle}」挂载 ${args.filename}`;
-    default: return JSON.stringify(args);
+    case "add_node":
+      return `「${args.title || "未命名"}」${args.prompt ? "，提示词已备" : ""}`;
+    case "set_prompt":
+      return `「${args.nodeTitle}」提示词`;
+    case "set_param":
+      return `「${args.nodeTitle}」${args.field} = ${args.value}`;
+    case "run_node":
+      return `运行「${args.nodeTitle}」`;
+    case "connect_nodes":
+      return `「${args.from}」→「${args.to}」`;
+    case "delete_node":
+      return `删除「${args.nodeTitle}」`;
+    case "attach_media":
+      return `「${args.nodeTitle}」挂载 ${args.filename}`;
+    case "inspect":
+      return `查看 ${(args.targets || []).join(" / ") || "信息"}`;
+    default:
+      return JSON.stringify(args);
   }
 }

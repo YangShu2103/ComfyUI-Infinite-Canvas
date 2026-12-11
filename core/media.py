@@ -98,6 +98,27 @@ def _link_into_input(filename, subfolder="", source_type="output"):
     return target_name
 
 
+def _find_subfolder(root, filename, max_depth=3):
+    """在 root 下按文件名找它所在的子目录：返回 ""（根目录）/ 相对子目录 / None（没找到）
+
+    ComfyUI 的产物经常落在 output/video/、output/audio/ 这类子目录里，
+    模型手里往往只有文件名，不能指望它自己猜出子目录。
+    只往下走 max_depth 层，也不进隐藏目录（缩略图缓存之类）。
+    """
+    if not root or not os.path.isdir(root):
+        return None
+    target = filename.lower()
+    base_depth = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+    for dirpath, dirnames, filenames in os.walk(root):
+        depth = os.path.abspath(dirpath).rstrip(os.sep).count(os.sep) - base_depth
+        # 排序保证同名文件散在多个子目录时，每次挑到的是同一个（不是随机撞）
+        dirnames[:] = [] if depth >= max_depth else sorted(n for n in dirnames if not n.startswith("."))
+        if any(name.lower() == target for name in filenames):
+            relative = os.path.relpath(dirpath, root)
+            return "" if relative == "." else relative.replace(os.sep, "/")
+    return None
+
+
 def _input_ref_filename(ref):
     """把素材引用解析成 input 目录里的文件名；output/temp 的产物按需接入 input"""
     if isinstance(ref, dict):
@@ -119,18 +140,33 @@ def _input_ref_filename(ref):
     if not filename:
         return ""
 
+    # 1. 先按原样找：给了子目录 / 目录类型时就按它来，避免同名文件被搜到别的目录去
     if source_type == "input":
         path = os.path.join(_input_dir(), subfolder, filename)
         if os.path.isfile(path):
             return f"{subfolder}/{filename}" if subfolder else filename
-        # 旧画布只存了文件名：再去 output / temp 找一次
-        for kind in ("output", "temp"):
-            linked = _link_into_input(filename, subfolder, kind)
-            if linked:
-                return linked
-        return ""
+    else:
+        linked = _link_into_input(filename, subfolder, source_type)
+        if linked:
+            return linked
 
-    return _link_into_input(filename, subfolder, source_type)
+    # 2. 只给文件名（或子目录给错）时按文件名递归找一遍：
+    #    否则 output/video/xxx.mp4 这种产物会被当成 input 根目录下的裸文件名交给
+    #    LoadVideo 之类的节点，直接报 Invalid video file
+    kinds = (source_type, "input", "output", "temp") if source_type != "input" else ("input", "output", "temp")
+    for kind in dict.fromkeys(kinds):
+        found = _find_subfolder(_dir_for_type(kind), filename)
+        if found is None:
+            continue
+        if kind == "input":
+            path = os.path.join(_input_dir(), found, filename)
+            if os.path.isfile(path):
+                return f"{found}/{filename}" if found else filename
+            continue
+        linked = _link_into_input(filename, found, kind)
+        if linked:
+            return linked
+    return ""
 
 
 def _apply_images(workflow, images):

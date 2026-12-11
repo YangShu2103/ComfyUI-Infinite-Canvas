@@ -3,6 +3,8 @@
 import asyncio
 import contextvars
 import json
+import os
+import re
 import aiohttp
 from aiohttp import web
 from ..core.settings import _load_settings, _save_settings
@@ -129,7 +131,20 @@ async def save_session(request):
         entry = {"role": role, "text": text}
         images = item.get("images")
         if isinstance(images, list):
-            entry["images"] = [str(url)[:2_000_000] for url in images[:8] if isinstance(url, str)]
+            kept = [str(url)[:2_000_000] for url in images[:8] if isinstance(url, str)]
+            # 图片已经落盘（files 里有引用）时不再存 base64 副本：
+            # 一张 2MB 的 data URL 落一次盘，会话文件很快就几十兆。
+            # 气泡展示和模型看图都按文件名重新取，data URL 只留给上传失败的图
+            if any(
+                isinstance(f, dict)
+                and f.get("kind") == "image"
+                and isinstance(f.get("ref"), dict)
+                and f["ref"].get("filename")
+                for f in (item.get("files") or [])
+            ):
+                kept = [url for url in kept if not url.startswith("data:")]
+            if kept:
+                entry["images"] = kept
         # 视频 / 音频附件只存引用：文件本体在 ComfyUI 的 input 目录里，这里留个指针
         files = item.get("files")
         if isinstance(files, list):
@@ -484,6 +499,16 @@ _AGENT_COMMON_PROMPT = (
 # 也避免「用函数工具操作画布」和「本次没有任何工具」自相矛盾
 _AGENT_CANVAS_PROMPT = (
     # ---------------------------------------------------------------- 画布能力规范
+    "## 先判断：直接生成还是操作画布\n"
+    "用户这句话要的是「一个产物」，还是「画布上的东西变了」——按这个判断，不要默认先建节点：\n"
+    "- 要产物（跑一段、续写、延长、改成、换个风格、用某个工作流出图/出视频）→ 用 generate，"
+    "工作流名填进它的 workflow，提示词填 prompt，开关 / 时长 / 分辨率 / 参考视频等一起放进 params。"
+    "「用 X 工作流续写这个视频，打开续写开关，提示词填跳舞，5 秒，0.2 分辨率」"
+    "就是一个 generate 调用，不建节点、不 set_param、不 attach_media。\n"
+    "- 要画布变化（点名画布上已有的节点、要连线、要摆位置、要留着节点之后反复用）→ "
+    "才用 add_node / connect_nodes / set_param / attach_media / run_node。\n"
+    "- 用户提到「工作流名称」不等于要建节点：工作流名是 generate 的参数，不是画布上的对象。\n"
+    "纯问答、纯咨询也不要动画布。\n\n"
     "## 画布是什么\n"
     "这个画布不是 ComfyUI 原生界面，而是一个工作流编排器。画布上的每个「节点」是一个容器，"
     "里面装着一整个 ComfyUI 工作流（可能包含几十上百个底层节点，如 CLIP Text Encode、KSampler、VAE）。"
@@ -495,45 +520,59 @@ _AGENT_CANVAS_PROMPT = (
     "- 时间线节点：多轨时间线，用于视频/序列编排\n"
     "- 预处理节点：批量派发容器，把素材分镜后批量跑\n"
     "- 连线：节点之间的有向连线，上游节点的产物（图片）会自动成为下游节点的输入素材\n\n"
-    "## 怎么操作画布\n"
-    "用函数工具操作，不要用文字描述操作步骤。工具已经通过 tools 参数提供，"
-    "每个工具的参数结构以工具定义为准，不要再自己发明字段名。\n"
-    "标准顺序：list_nodes 看清现状 → add_node 建节点 → connect_nodes 连线 → "
-    "set_prompt / set_param / attach_media 填内容 → run_node 运行。\n"
-    "只有用户明确要求改画布时才调用写类工具；纯问答、纯咨询不要动画布。\n\n"
     "## 生成内容\n"
-    "用户要「画一张」「生成一段视频」「帮我改这张图」这类**要产出东西**的请求，用 generate 工具，"
-    "不要建节点再 run_node——那样用户还得自己去节点上翻结果。generate 会把产物直接显示在对话里。\n"
-    "生成要几十秒到几分钟，一次请求只调用一次，不要为了「多试几张」连着调。\n"
-    "只有在用户明确要「在画布上摆节点 / 连流程 / 跑某个已有节点」时才用 add_node、run_node 那组工具。\n"
+    "用 generate，一次调用跑完，产物直接显示在对话里。用户要「画一张」「生成一段视频」"
+    "「续写 / 延长这个视频」「帮我改这张图」「用某个工作流跑一段」这类**要产出东西**的请求都走它，"
+    "不要建节点再 run_node——那样用户还得自己去节点上翻结果。\n"
+    "工作流的其它字段（开关 / 时长 / 分辨率 / 参考视频 / 图片素材）都能用 params 一起传，"
+    "键填 inspect（targets 选 workflow）返回的 key 或中文 label 都行；"
+    "不确定字段名就先 inspect 一次，但**只 inspect、不要建节点**。\n"
     "工作流的图片字段（image_list / image）可以直接填素材库里看到的文件名，"
     "包括刚生成、还在 output 目录里的产物：提交时会自动接进 input 目录，"
     "**不需要先复制到 input，也不要回答「我做不到」**。"
-    "image_list 填单个文件名或数组都行，后端会转成节点要的 JSON 数组。\n\n"
+    "image_list 填单个文件名或数组都行，后端会转成节点要的 JSON 数组。\n"
+    "生成要几十秒到几分钟，一次请求只调用一次，不要为了「多试几张」连着调。\n\n"
+    "## 怎么操作画布（只在确定要改画布时）\n"
+    "用函数工具操作，不要用文字描述操作步骤。工具已经通过 tools 参数提供，"
+    "每个工具的参数结构以工具定义为准，不要再自己发明字段名。\n"
+    "顺序：inspect 看清现状（targets 一次列全 canvas / workflow / assets，"
+    "具体名字塞进 nodes / workflows / prompts / directories 列表，一次填完）→ "
+    "确实要新节点才 add_node → 需要才 connect_nodes → "
+    "set_prompt / set_param / attach_media 填内容 → run_node 运行。\n"
+    "只有用户明确要「在画布上摆节点 / 连流程 / 跑某个已有节点」时才走这条，"
+    "只是想要一个产物就直接 generate，别建节点。\n\n"
     "## 把已有文件发给用户\n"
     "用户说「发给我」「贴出来看看」「把刚才那张给我」「直接发在对话框里」时，用 show_asset——"
     "它会把素材库里已有的文件直接显示在对话里，不需要重新生成。\n"
-    "**你有这个能力，不要回答「我做不到」或让用户自己去素材库找。**"
-    "文件名先用 list_assets 确认真实名字（工作流产出的图在 output 目录，type 传 output）。\n"
-    "用户指的是「刚才那张」「上一张」但你不知道文件名时，先 list_assets 列最近的几个再挑，别猜。\n\n"
+    "**你有这个能力，不要回答「我做不到」或让用户自己去素材库找。**\n"
+    "但 generate 已经显示过的内容（尤其是反推这类文本产物）不要再 show_asset 贴一遍，"
+    "同一段文字会在对话里出现两张卡；只有用户明确要看素材库里的某个**旧文件**时才用它。"
+    "文件名先用 inspect 确认（targets 选 assets、directories 填 output 看工作流产物）。\n"
+    "用户指的是「刚才那张」「上一张」但你不知道文件名时，先用 inspect 列最近几个 assets 再挑，别猜。\n\n"
     "## 看图片内容\n"
-    "list_assets 只给文件名，看不到画面。用户问「这张画的是什么」「哪张是 xx」「这张风格对不对」时，"
+    "inspect 的 assets 对图片只给文件名，看不到画面。用户问「这张画的是什么」「哪张是 xx」「这张风格对不对」时，"
     "用 view_asset 看实际画面，一次一张，每轮最多 4 张。\n"
     "只是要把图交给工作流当输入，或者要发给用户看，直接用文件名，不要调用 view_asset。\n"
     "用户自己在对话里发的图，内容你已经能看到，不用再 view_asset 一遍；"
-    "要跑工作流时用消息里给出的那个文件名。\n\n"
+    "要跑工作流时用消息里给出的那个文件名。\n"
+    "输出文本的工作流（反推、打标、润色）结果都在 output 目录的 .txt 里，"
+    "inspect 列 assets 时正文已经一起给了，直接用那段文字，不用再读一遍；"
+    "只有条目标了 textTruncated（正文太长被截断）才用 view_asset 取全文。"
+    "**不要因为没看到正文，就自己写一段「意思差不多」的提示词代替**——"
+    "那和用户要的不是同一段话，等于把任务做废。读不到就明说读不到，不要编。\n\n"
     "## 用户的提示词库\n"
-    "用户说「我之前收藏的提示词」「用我常用的那个风格」「库里那条反推模版」时，用 list_prompts 查，"
+    "用户说「我之前收藏的提示词」「用我常用的那个风格」「库里那条反推模版」时，用 inspect（targets 选 prompt）查，"
     "**不要凭空编一条提示词糊弄过去**。列表只回名字、类型和前 200 字预览；"
-    "要拿原文去跑图，就把 name 传给 list_prompts 取完整内容。\n"
+    "要拿原文去跑图，就把 prompts 填成那一条（或几条）的名字，取完整内容。\n"
     "用上某条收藏后，在回复里点明用的是哪一条（名字），让用户知道提示词从哪来的。\n"
     "收藏内容如果是一段 JSON（常见键：rewritten_prompt / wh_ratio / ratio_follow），"
     "只把里面的提示词正文填进提示词字段；其余键是那条收藏自己的记录，"
     "**不是工作流的参数**，不要当 params 传给 generate，也不要用 set_param 去设。"
-    "要调比例 / 尺寸，先 get_workflow_fields 查这个工作流的真实字段名和可选值。\n\n"
+    "要调比例 / 尺寸，先用 inspect（targets 选 workflow，workflows 填工作流名）查真实字段名和可选值。\n\n"
     "## 多步指令\n"
-    "用户一句话里常常连着好几个动作（看画布 / 建节点 / 连线 / 填提示词 / 运行）。按这个顺序做：\n"
-    "1. 先看现状：快照或 list_nodes 里已经有的节点，直接用它的 title，不要重建；\n"
+    "先确认这轮是「要改画布」而不是「只要一个产物」——只要产物就直接 generate，别按下面的流程建节点。\n"
+    "确定要改画布时，用户一句话里常常连着好几个动作（看画布 / 建节点 / 连线 / 填提示词 / 运行）。按这个顺序做：\n"
+    "1. 先看现状：快照或 inspect 里已经有的节点，直接用它的 title，不要重建；\n"
     "2. 把改动一次做完：确实要新节点才 add_node，然后 connect_nodes、set_prompt / set_param / attach_media；\n"
     "3. 最后只运行用户点名的那个节点，不要顺手运行它的上下游。\n"
     "「把 A 的图拉线给 B，然后运行」＝ connect_nodes(A→B) + run_node(B)。"
@@ -541,13 +580,16 @@ _AGENT_CANVAS_PROMPT = (
     "运行前先看节点的 mediaCount / inputCount：没有产物的节点是原地运行；"
     "有产物的节点用 dispatch 会多派一个下游节点，用户没要这个新节点时改用 rerun，或先问清楚。\n\n"
     "## 硬性要求\n"
-    "- 提到节点一律用 list_nodes 返回的 title，不要用节点 id，也不要自己编名字\n"
-    "- 设置参数前先 get_workflow_fields 确认真实字段名，不要猜\n"
-    "- 下拉框（select）字段只能填 get_workflow_fields 返回的 options 原文，"
+    "- 提到节点一律用 inspect 返回的 title，不要用节点 id，也不要自己编名字\n"
+    "- 设置参数前先用 inspect（targets 选 workflow）确认真实字段名，不要猜\n"
+    "- 下拉框（select）字段只能填 inspect（targets 选 workflow）返回的 options 原文，"
     "不要改写格式：`16:9 (Widescreen)` 不能写成 `16:9`，否则提交会被校验拒掉\n"
-    "- 挂载素材前先 list_assets 确认真实文件名，不要猜\n"
+    "- 挂载素材前先用 inspect（targets 选 assets）确认真实文件名，不要猜\n"
     "- 用户一句话里包含多个动作时，在同一轮里连续调用多个工具，不要拆成多轮对话\n"
-    "- 用户点名的节点已经在画布上时（看快照 / list_nodes），直接用它，不要重复 add_node 建同名节点\n"
+    "- 要看多处信息时，一次 inspect 就把 targets 列全（例如 workflow + assets），"
+    "同一类有好几个名字（多个工作流 / 多条提示词 / input 和 output 两个目录）也一次填进列表，"
+    "不要一个名字调一次\n"
+    "- 用户点名的节点已经在画布上时（看快照 / inspect），直接用它，不要重复 add_node 建同名节点\n"
     "- 运行哪个节点就 run_node 哪个节点：不要把用户点名的下游节点换成它的上游去跑\n"
     "- 建节点、连线、填提示词 / 参数、挂素材、跑工作流都会直接执行"
     "（都可 Ctrl+Z 撤销），不用先征求同意；只有删节点需要用户点确认\n"
@@ -556,7 +598,7 @@ _AGENT_CANVAS_PROMPT = (
     "- 不确定节点名 / 字段名时，宁可先问用户，也不要编造\n"
     "- 说「已创建 / 已修改 / 已挂上」之前，必须已经有对应工具的成功返回；"
     "工具没成功或还没返回时，如实说「正在执行」或「失败了」，不要先宣布结果\n"
-    "- 画布当前状态只以 list_nodes / get_node 这一次的返回为准，"
+    "- 画布当前状态只以 inspect 这一次的返回为准，"
     "不要用上一轮的记忆去断言「画布上有/没有某节点」\n"
     "- 报数量（提示词、素材、节点）一律用工具返回的 count / byType，"
     "不要自己数列表；truncated 为 true 时说明只列了前 shown 条，要把这点讲出来\n"
@@ -765,16 +807,50 @@ def _split_think(reasoning, content, buf):
     return ((reasoning + thinking) if reasoning else thinking), rest
 
 
+# 用户消息里有这些词，说明这一轮是要「执行」，不是闲聊
+_ACTION_RE = re.compile(
+    r"跑|执行|生成|出图|出视频|新建|建一个|建个|挂载|挂到|连线|连上|设置|改成|"
+    r"删除|反推|工作流|运行|重跑|再跑|再来一张|继续"
+)
+
+# 模型偶尔只回一句「你好」就把这一轮收掉：画布没动、问题也没答。
+# 补一句提醒让它重来（只重试一次，避免和模型反复拉扯）
+_NUDGE_PROMPT = (
+    "（系统提醒）你刚才那句没有完成我的请求。"
+    "如果我要你跑工作流 / 生成 / 修改画布，请直接调用对应工具；"
+    "如果我是在问信息，就直接回答。不要只回一句寒暄。"
+)
+
+
+def _reply_needs_nudge(reply, raw_messages):
+    """这一轮是不是「等于没答」，而用户明显在等一个结果"""
+    plain = re.sub(r"[\s，。！？、,.!?~～…:：]", "", reply or "")
+    if len(plain) > 6:
+        return False
+    last = next(
+        (m for m in reversed(raw_messages) if isinstance(m, dict) and m.get("role") == "user"),
+        None,
+    )
+    if not last:
+        return False
+    # 只发了附件（图 / 视频）本身就是「拿这个跑」的指令
+    if last.get("images"):
+        return True
+    text = str(last.get("content") or last.get("text") or "")
+    # 提问也算在等一个结果：只回「你好」同样等于没答
+    return bool(_ACTION_RE.search(text)) or "?" in text or "？" in text
+
+
 def _canvas_context(canvas_id=None):
     """把指定画布的快照转成注入提示词的文本。
     没上报时也要给一句：返回空串会让模型用"记忆"去回答画布上有哪些节点，
     于是出现「画布是空的」和实际不符的错"""
     data = _snapshot_of(canvas_id).get("data")
     if data is None:
-        return "（画布快照还没有上报过：需要节点信息请先调用 list_nodes）"
+        return "（画布快照还没有上报过：需要节点信息请先调用 inspect，targets 选 canvas）"
     nodes = data.get("nodes") or []
     if not nodes:
-        return "当前快照里没有节点；若这和用户看到的画面不一致，请调用 list_nodes 复查。"
+        return "当前快照里没有节点；若这和用户看到的画面不一致，请用 inspect 复查。"
     lines = [
         "当前画布上的节点（每行开头引号里的才是节点名称，"
         "后面的「类型 / 工作流 / 产物 / 输入素材」只是说明，调用工具时不要带进 nodeTitle）："
@@ -881,6 +957,39 @@ def _attach_snapshot(messages, canvas_ctx):
     messages.append({"role": "user", "content": block})
 
 
+def _vision_urls_from_files(item):
+    """把用户消息里「已落盘的图片附件」读回来变成 data URL。
+
+    前端只传文件名（图已经传进 input 目录），对话和会话文件里都不带 base64；
+    模型要看图时由这里按引用读盘，并压成 768 长边——原图直接顶爆上下文。
+    """
+    files = item.get("files")
+    if not isinstance(files, list):
+        return []
+    from ..core.paths import _dir_for_type
+
+    urls = []
+    for f in files[:4]:
+        if not isinstance(f, dict) or f.get("kind") != "image":
+            continue
+        ref = f.get("ref") if isinstance(f.get("ref"), dict) else {}
+        filename = str(ref.get("filename") or "")
+        if not filename:
+            continue
+        path = os.path.join(
+            _dir_for_type(str(ref.get("type") or "input")),
+            str(ref.get("subfolder") or ""),
+            filename,
+        )
+        try:
+            url, _, _ = _agent_tools._thumb_data_url(path)
+        except Exception:
+            # 文件被删 / 不是有效图片：跳过，别让整轮对话挂掉
+            continue
+        urls.append(url)
+    return urls
+
+
 def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
     """把前端消息列表转成上游格式，并按轮数 / token 预算装填"""
     # system 必须逐字不变：它是前缀缓存的第一段，任何变动都会让缓存失效。
@@ -911,6 +1020,10 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
                 mime = url[5:].split(";", 1)[0].lower() if url.startswith("data:") else ""
                 if mime in _IMAGE_MIME:
                     vision_images.append(url)
+            # 新消息不带 base64（只有文件引用）：按引用读盘补上；
+            # 老消息里存的是 data URL，走上面的分支，不会重复
+            if not images:
+                vision_images.extend(_vision_urls_from_files(item))
         if not text and not vision_images:
             continue
         if vision_images:
@@ -1028,7 +1141,7 @@ async def agent_chat(request):
         return web.json_response({"error": "缺少 messages"}, status=400)
     # 当前画布 id：快照、挂起的工具都按它隔离，多标签页 / 多画布互不干扰
     canvas_id = str(payload.get("canvas") or _DEFAULT_CANVAS)[:120]
-    # 让 list_nodes / get_node / generate 这些工具读到同一张画布的快照
+    # 让 inspect / generate 这些工具读到同一张画布的快照
     _current_canvas.set(canvas_id)
     # 技能是会话级设置：切换技能只是换 system 的尾段和工具集，不清历史、不新开会话。
     # 技能被删掉了就退回画布助手，不能让整条对话发不出去
@@ -1084,6 +1197,11 @@ async def agent_chat(request):
             rounds = max(1, min(int(cfg.get("tool_rounds") or _agent_tools.MAX_TOOL_ROUNDS), 50))
             # view_asset 每轮对话最多看 4 张：图片进上下文很贵，而且之后每轮都要重发
             viewed_total = 0
+            # 是否已经用过「只回寒暄」的兜底重试
+            nudged = False
+            # 本轮已经推给用户看过的文本：show_asset 再贴同一份就跳过，
+            # 否则同一段 txt 会出现「工作流名」和「素材」两张一模一样的卡
+            shown_texts = set()
             for _round in range(rounds):
                 body = {"model": model, "messages": messages, "stream": True}
                 if specs:
@@ -1208,6 +1326,18 @@ async def agent_chat(request):
 
                 # 模型不再调工具：回答完毕，结束循环
                 if finish_reason != "tool_calls" or not tool_calls:
+                    reply_text = "".join(round_text).strip()
+                    # 只回了寒暄就收尾时，把原话塞回历史提醒它重来一次，
+                    # 否则用户明明让它跑工作流，界面上只留下一句「你好」
+                    if (
+                        not nudged
+                        and specs
+                        and _reply_needs_nudge(reply_text, raw_messages)
+                    ):
+                        nudged = True
+                        messages.append({"role": "assistant", "content": reply_text})
+                        messages.append({"role": "user", "content": _NUDGE_PROMPT})
+                        continue
                     break
 
                 # 把模型的 tool_calls 消息塞回历史，再逐个执行拿结果。
@@ -1228,6 +1358,63 @@ async def agent_chat(request):
                     }
                 )
                 round_views = []
+                # 读类工具之间没有依赖：一次任务常常同时要看画布 / 工作流 / 字段 / 素材，
+                # 串行执行只是平白排队。这里先并发跑完，下面循环直接取结果。
+                # 参数完全相同的调用只跑一次，结果分给所有相同 call_id——
+                # 模型经常在同一轮里把同一个 inspect 发两遍。
+                read_groups = {}
+                for i, tc in enumerate(tool_calls):
+                    read_name = str(tc["name"] or "").strip()
+                    if not _agent_tools.is_parallel_read_tool(read_name):
+                        continue
+                    try:
+                        read_args = json.loads(tc["arguments"] or "{}")
+                    except Exception:
+                        read_args = {}
+                    if not isinstance(read_args, dict):
+                        read_args = {}
+                    key = (read_name, json.dumps(read_args, sort_keys=True, ensure_ascii=False))
+                    group = read_groups.setdefault(
+                        key, {"name": read_name, "args": read_args, "ids": []}
+                    )
+                    group["ids"].append(tc["id"] or f"call_{_round}_{i}")
+
+                read_results = {}
+                if read_groups:
+                    groups = list(read_groups.values())
+                    # 执行前先把「正在查看…」推给前端：读类工具虽然秒回，但一次请求
+                    # 常常并发好几项，界面上要能实时看到它此刻在看什么
+                    for group in groups:
+                        for call_id in group["ids"]:
+                            await resp.write(
+                                sse(
+                                    {
+                                        "tool_start": {
+                                            "id": call_id,
+                                            "name": group["name"],
+                                            "args": group["args"],
+                                        }
+                                    }
+                                )
+                            )
+                    settled = await asyncio.gather(
+                        *[
+                            asyncio.to_thread(
+                                _agent_tools.exec_read_tool, group["name"], group["args"]
+                            )
+                            for group in groups
+                        ],
+                        return_exceptions=True,
+                    )
+                    for group, outcome in zip(groups, settled):
+                        value = (
+                            (False, {"error": str(outcome)})
+                            if isinstance(outcome, Exception)
+                            else outcome
+                        )
+                        for call_id in group["ids"]:
+                            read_results[call_id] = value
+
                 for i, tc in enumerate(tool_calls):
                     call_id = tc["id"] or f"call_{_round}_{i}"
                     # 模型偶尔会在工具名里带空格 / 换行，不 strip 会落到「未知工具」
@@ -1245,24 +1432,36 @@ async def agent_chat(request):
                             sse({"tool_start": {"id": call_id, "name": name, "args": args}})
                         )
                         ok, payload = _agent_tools.exec_show_asset(args)
+                        show_detail = ""
                         if ok:
-                            await resp.write(
-                                sse(
-                                    {
-                                        "result": {
-                                            "title": payload.get("title") or "素材",
-                                            "images": payload["images"],
-                                            "texts": payload["texts"],
+                            # 同一段文本本轮已经显示过（generate 的文本产物也是这个内容）：
+                            # 只推新内容；全是重复就不推卡，免得出现两张一样的卡
+                            texts = [t for t in payload["texts"] if t not in shown_texts]
+                            images = payload["images"]
+                            show_detail = f"{len(images)} 张图 / {len(texts)} 段文本"
+                            if images or texts:
+                                await resp.write(
+                                    sse(
+                                        {
+                                            "result": {
+                                                "title": payload.get("title") or "素材",
+                                                "images": images,
+                                                "texts": texts,
+                                            }
                                         }
-                                    }
+                                    )
                                 )
-                            )
+                                shown_texts.update(texts)
                             result = {
                                 "ok": True,
-                                "shown": len(payload["images"]),
-                                "texts": len(payload["texts"]),
+                                "shown": len(images),
+                                "texts": len(texts),
                                 "missing": payload.get("missing") or [],
-                                "note": "文件已经直接显示在对话里了，不用再贴路径",
+                                "note": (
+                                    "文件已经直接显示在对话里了，不用再贴路径"
+                                    if images or texts
+                                    else "这段内容本轮已经显示过了，不要再贴一遍"
+                                ),
                             }
                         else:
                             error_text = str(payload.get("error") or "找不到素材")
@@ -1278,6 +1477,21 @@ async def agent_chat(request):
                                 )
                             )
                             result = {"error": error_text}
+                        # 过程流里这条「展示素材」收尾：工具没有 tool_done 的话
+                        # 前端会一直转圈，用户以为还没看完
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_done": {
+                                        "id": call_id,
+                                        "name": name,
+                                        "ok": ok,
+                                        "error": "" if ok else str(payload.get("error") or "找不到素材"),
+                                        "detail": show_detail,
+                                    }
+                                }
+                            )
+                        )
                     elif _agent_tools.is_generate_tool(name):
                         # 生成类：后端直接跑工作流，产物推给前端显示在对话里。
                         # 不给确认卡——用户说「画一张」就是要看到结果，多一步点击反而打断
@@ -1294,6 +1508,7 @@ async def agent_chat(request):
                             stop_ping.set()
                             pinger.cancel()
                             await asyncio.gather(pinger, return_exceptions=True)
+                        gen_error = ""
                         if ok:
                             await resp.write(
                                 sse(
@@ -1306,6 +1521,8 @@ async def agent_chat(request):
                                     }
                                 )
                             )
+                            # 文本产物已经作为卡片显示了，记下来供 show_asset 去重
+                            shown_texts.update(t for t in payload["texts"] if t)
                             # 回给模型的只是摘要：文件引用对模型没用，白占 token
                             result = {
                                 "ok": True,
@@ -1321,10 +1538,11 @@ async def agent_chat(request):
                                 result["ignored"] = ignored
                                 result["note"] += (
                                     f"；这些参数不是该工作流的字段、没有应用：{'、'.join(ignored)}"
-                                    "（要改比例 / 尺寸，先用 get_workflow_fields 查真实字段名和可选值）"
+                                    "（要改比例 / 尺寸，先用 inspect 查真实字段名和可选值）"
                                 )
                         else:
                             error_text = str(payload.get("error") or "生成失败")
+                            gen_error = error_text
                             await resp.write(
                                 sse(
                                     {
@@ -1339,6 +1557,25 @@ async def agent_chat(request):
                                 )
                             )
                             result = {"error": error_text}
+                        # 过程流收尾：成功 / 失败 / 中断都要落一条，否则那行一直转圈
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_done": {
+                                        "id": call_id,
+                                        "name": name,
+                                        "ok": ok,
+                                        "error": gen_error,
+                                        "detail": (
+                                            f"{payload['workflow']} · {len(payload['images'])} 张图"
+                                            if ok
+                                            else ""
+                                        ),
+                                        "cancelled": bool(payload.get("cancelled")),
+                                    }
+                                }
+                            )
+                        )
                     elif _agent_tools.is_view_tool(name):
                         # 看图类：工具结果只能放文本，所以这里只回摘要，
                         # 缩略图在下一轮之前补成一条 user 消息（见本轮末尾的 round_views）
@@ -1360,7 +1597,17 @@ async def agent_chat(request):
                                 _agent_tools.exec_view_asset, args
                             )
                         detail = ""
-                        if ok:
+                        if ok and payload.get("text") is not None:
+                            # 文本素材（比如反推的产物 txt）没有图可发，
+                            # 直接把内容塞进工具结果给模型，别让它反复试
+                            detail = f"{payload['filename']}（文本）"
+                            result = {
+                                "ok": True,
+                                "filename": payload["filename"],
+                                "text": payload["text"],
+                                "note": "这是文本素材的完整内容，直接用",
+                            }
+                        elif ok:
                             viewed_total += 1
                             round_views.append(payload)
                             detail = f"{payload['filename']}（{payload['width']}×{payload['height']}）"
@@ -1394,6 +1641,11 @@ async def agent_chat(request):
                         # 回传的结果会因为找不到 future 被丢掉
                         _wait_tool_result(pending_key)
                         mine.add(pending_key)
+                        # 过程流里先占一条「正在…」：等用户点确认的这段时间
+                        # 界面上要能看到它在等什么，而不是一片空白
+                        await resp.write(
+                            sse({"tool_start": {"id": call_id, "name": name, "args": args}})
+                        )
                         await resp.write(
                             sse(
                                 {
@@ -1409,8 +1661,32 @@ async def agent_chat(request):
                             )
                         )
                         result = await _await_tool_result(pending_key)
+                        # 前端执行完（或被忽略 / 超时）回传结果：过程流原地收尾
+                        info = result if isinstance(result, dict) else {}
+                        write_ok = not (info.get("error") or info.get("dismissed"))
+                        await resp.write(
+                            sse(
+                                {
+                                    "tool_done": {
+                                        "id": call_id,
+                                        "name": name,
+                                        "ok": write_ok,
+                                        "error": ""
+                                        if write_ok
+                                        else str(info.get("message") or info.get("error") or "执行失败"),
+                                        "detail": str(info.get("message") or ""),
+                                        # 用户点了「忽略」：前端显示「已跳过」，不标红
+                                        "cancelled": bool(info.get("dismissed")),
+                                    }
+                                }
+                            )
+                        )
                     else:
-                        ok, result = _agent_tools.exec_read_tool(name, args)
+                        cached = read_results.get(call_id)
+                        if cached is None:
+                            ok, result = _agent_tools.exec_read_tool(name, args)
+                        else:
+                            ok, result = cached
                         # 失败原因也推给前端：只在模型那边留一份的话，界面上只剩「失败」两个字，
                         # 用户分不清是版本不一致、权限问题还是真没找到
                         #

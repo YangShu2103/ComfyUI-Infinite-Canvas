@@ -3,6 +3,7 @@
     class="agent-panel"
     @click.stop
     @keydown.stop
+    @keydown.esc="liveOpen = false"
     @dragover.prevent="onPanelDragOver"
     @dragleave.prevent="onPanelDragLeave"
     @drop.prevent="onDrop"
@@ -69,7 +70,24 @@
     </header>
 
     <div class="ap-main">
-      <div ref="bodyEl" class="ap-body" @scroll.passive="onBodyScroll">
+      <!-- 正在跑的这一轮：过程行被顶出消息区之后才 affix 到顶部；
+           没顶出去时它自己就在眼前，上面不再重复一遍 -->
+      <Transition name="ap-affix">
+        <div v-if="liveReply && liveAffixed" class="ap-live">
+          <div v-if="liveOpen" class="ap-live-mask" @click="liveOpen = false"></div>
+          <button class="ap-live-bar" type="button" @click="liveOpen = !liveOpen">
+            <span class="ap-live-spin" aria-hidden="true"></span>
+            <span class="ap-live-title">{{ liveTitle }}</span>
+            <span class="ap-live-more">{{ liveOpen ? "收起" : "过程" }}</span>
+          </button>
+          <Transition name="ap-live-pop">
+            <div v-if="liveOpen" class="ap-live-pop">
+              <ProcessItems :items="liveReply.process || []" follow tall />
+            </div>
+          </Transition>
+        </div>
+      </Transition>
+      <div ref="bodyEl" class="ap-body" @scroll.passive="onBodyScroll" @wheel.passive="onBodyWheel">
         <div v-if="!messages.length" class="ap-empty">
           <p>我可以帮你操作画布：建节点、填参数、跑图、跑视频、改图。</p>
           <p class="ap-empty-hint">
@@ -87,7 +105,7 @@
       </div>
 
       <!-- 右侧轮次圆点：每轮一颗，点一下跳过去；滚动时由它自己算停在哪一轮 -->
-      <TurnRail ref="railRef" :body="bodyEl" />
+      <TurnRail ref="railRef" :body="bodyEl" @jump="onTurnJump" />
 
       <!-- 滚上去了：在输入框正上方居中给一个「回到底部」 -->
       <Transition name="ap-jump">
@@ -126,7 +144,7 @@
 </template>
 
 <script setup>
-import { inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   currentId,
   messages,
@@ -159,7 +177,7 @@ import { parseOps } from "./utils/legacyOps.js";
 // 工具执行（改画布 + 回传结果）和产物预览：子组件和这里共用同一套
 import { useAgentTools } from "./useAgentTools.js";
 import { chatStream, stopAgent } from "./api.js";
-import { traceText } from "./utils/agentTools.js";
+import { processStatus, traceText } from "./utils/agentTools.js";
 import { preview, closePreview } from "./useAgentPreview.js";
 // 对话列表（含新建对话）：会话切换 / 改名 / 删除都收在子组件里
 import SessionMenu from "./SessionMenu.vue";
@@ -167,6 +185,8 @@ import SessionMenu from "./SessionMenu.vue";
 import InputBar from "./InputBar.vue";
 // 消息卡片 / 全屏预览浮层 / 右侧轮次圆点
 import MessageItem from "./message/MessageItem.vue";
+// 过程条目：顶部状态条的浮层和消息里的折叠块共用一份渲染
+import ProcessItems from "./message/ProcessItems.vue";
 import PreviewOverlay from "./message/PreviewOverlay.vue";
 import TurnRail from "./message/TurnRail.vue";
 // 弹窗里的表单样式（.an-*）三个弹窗共用；浮层动画、文件卡样式也是多组件共用，都放全局
@@ -186,9 +206,62 @@ const bodyEl = ref(null);
 // 右侧圆点：滚动时把「算当前轮」转给它，跳轮次也要读 bodyEl，所以 body 从这边传进去
 const railRef = ref(null);
 
-// 消息卡片里的子块变了高度（展开轨迹、跑完工具）：贴着底的话要跟着滚
+// ---------------------------------------------------------------- 顶部实时状态
+// 只有「当前这条还在生成」的回复才上状态条：它不参与消息滚动，
+// 正文 / 产物再长也顶不走，一眼能看到模型在思考还是在调工具
+const liveReply = computed(() => {
+  const last = messages.value[messages.value.length - 1];
+  return last && last.role === "assistant" && last.streaming ? last : null;
+});
+// 点开的浮层：默认收起；文案和消息里的过程块是同一套说法
+const liveOpen = ref(false);
+// 过程行被「完全」顶出消息区顶部时才 affix：在此之前它自己就在眼前，
+// 顶部再抄一份就是截图里那种两行「正在思考…」
+const liveAffixed = ref(false);
+const liveTitle = computed(() => (liveReply.value ? processStatus(liveReply.value.process, true) : ""));
+// 这一轮结束状态条就没了，浮层跟着收起来，下次生成重新从收起开始
+watch(liveReply, (reply) => {
+  if (!reply) {
+    liveOpen.value = false;
+    liveAffixed.value = false;
+  }
+});
+
+function updateLiveAffix() {
+  if (!liveReply.value) {
+    liveAffixed.value = false;
+    return;
+  }
+  const root = bodyEl.value;
+  if (!root) return;
+  const msgEl = root.querySelector(`[data-msg-i="${messages.value.length - 1}"]`);
+  const sumEl = msgEl && msgEl.querySelector(".ap-flow-sum");
+  const rootTop = root.getBoundingClientRect().top;
+  // 过程行是这条消息最上面那块，以它为准；还没产生过程条目时退化成整条消息
+  const anchor = sumEl || msgEl;
+  liveAffixed.value = !!anchor && anchor.getBoundingClientRect().bottom <= rootTop + 1;
+  // 顶部状态条收起来了，展开的过程浮层也一并收起
+  if (!liveAffixed.value) liveOpen.value = false;
+}
+
+// 正文 / 过程条目在长：高度一变就可能把过程行顶出去，跟着重算
+watch(
+  () => [
+    liveReply.value ? String(liveReply.value.text || "").length : 0,
+    liveReply.value ? (liveReply.value.process || []).length : 0,
+    messages.value.length,
+  ],
+  () => nextTick(updateLiveAffix)
+);
+
+// 消息卡片里的子块变了高度（点开过程块 / 确认卡跑完）：这不是内容自己在长，
+// 而是用户正看着的那一块变高了。只暂停一小下自动贴底，让视图留在点开的位置；
+// 以前这里直接 scrollToEnd，在上方回看时点一下面板就被拽回最底部
+let followPausedUntil = 0;
 function onMessageGrew() {
-  nextTick(scrollToEnd);
+  followPausedUntil = Date.now() + 400;
+  // 展开 / 收起过程条目会改变高度，affix 判定跟着重算
+  nextTick(updateLiveAffix);
 }
 
 // ---------------------------------------------------------------- 清空消息
@@ -267,6 +340,41 @@ function withFileNote(msg) {
   return parts.join("\n\n");
 }
 
+// ---------------------------------------------------------------- 过程流
+// 思考是分片推来的：连续几片接在同一条里；工具调用之间产生的思考另起一条，
+// 界面上才能还原「想一段 → 查一下 → 再想一段」的真实顺序
+function appendThought(reply, text) {
+  const last = reply.process[reply.process.length - 1];
+  if (last && last.kind === "think") {
+    last.text += text;
+    return;
+  }
+  reply.process.push({ kind: "think", text });
+}
+
+// 工具记录按 id 定位：tool_start 先占一条，tool_call / tool_done 原地更新同一条。
+// 没收到 tool_start（老后端直接推 tool_done）时也能补出来
+function upsertStep(reply, payload) {
+  if (!payload || !payload.id) return null;
+  let step = reply.process.find((item) => item.kind === "tool" && item.id === payload.id);
+  if (!step) {
+    step = {
+      kind: "tool",
+      id: payload.id,
+      name: "",
+      args: {},
+      state: "running",
+      error: "",
+      text: "",
+      open: false,
+    };
+    reply.process.push(step);
+  }
+  if (payload.name) step.name = payload.name;
+  if (payload.args) step.args = payload.args;
+  return step;
+}
+
 async function send() {
   const text = draft.value.trim();
   // 图片正在落盘 / 视频音频正在上传时先别发：否则附件会被静默丢掉，模型只看到一句话
@@ -289,7 +397,11 @@ async function send() {
     /* 上报失败不影响提问 */
   }
   const userMsg = { role: "user", text, ts: Date.now() };
-  const images = attachments.filter((f) => f.kind === "image").map((f) => f.dataUrl);
+  // 图片只留文件引用（已经传进 input 目录），气泡按文件名拼 /view 地址，
+  // 消息和会话文件里不再塞 base64。只有上传失败、拿不到引用的图才退回 data URL
+  const images = attachments
+    .filter((f) => f.kind === "image" && !f.ref)
+    .map((f) => f.dataUrl);
   const files = attachments
     // 落盘失败的图只能当视觉输入，别给它编一个不存在的文件名
     .filter((f) => f.kind !== "image" || f.ref)
@@ -307,7 +419,6 @@ async function send() {
   const reply = reactive({
     role: "assistant",
     text: "",
-    reasoning: "",
     error: false,
     streaming: true,
     // 回复开始的时间：悬停时显示在「技能 · 模型」脚注后面
@@ -316,7 +427,9 @@ async function send() {
     model: currentModel.value,
     // 用的哪个技能：脚注是「技能名 · 模型」
     skill: currentSkill.value,
-    toolTrace: [],
+    // 过程流：思考片段和工具调用按发生顺序排。
+    // 流式期间实时追加 / 原地更新，回复结束后整块收成一行摘要
+    process: [],
     // 待确认的写类工具：[{commandId, name, args, state, result}]
     pendingOps: [],
     // 正在跑的工作流（generate 工具）：{name, args}
@@ -391,49 +504,54 @@ async function send() {
             rememberUsage(obj.usage);
           }
           if (obj.reasoning) {
-            reply.reasoning += obj.reasoning;
-            nextTick(scrollToEnd);
+            appendThought(reply, obj.reasoning);
+            followStream();
           }
           if (obj.delta) {
             reply.text += obj.delta;
-            nextTick(scrollToEnd);
+            followStream();
           }
-          // 读类工具执行完毕：记一笔轨迹
-          if (obj.tool_done) {
-            reply.toolTrace = reply.toolTrace || [];
-            reply.toolTrace.push({
-              name: obj.tool_done.name,
-              kind: "read",
-              ok: obj.tool_done.ok,
-              error: obj.tool_done.error || "",
-              // 返回内容整理成人能读的几行，点开轨迹时展开
-              text: traceText(obj.tool_done.name, obj.tool_done.detail),
-              open: false,
-            });
-            nextTick(scrollToEnd);
-          }
-          // 写类工具：挂出确认卡，等用户执行后回传结果
-          if (obj.tool_call) {
-            handleToolCall(reply, obj.tool_call);
-          }
-          // 生成类工具开跑：先挂个「正在跑工作流」的占位。
-          // 生成要几十秒到几分钟，没有占位用户会以为对话卡死了；
-          // 取素材（show_asset）是秒回，挂上去只会闪一下，不挂
+          // 工具开始：过程流里立刻出现「正在查看信息 · 工作流 / 素材库」，
+          // 读类工具是并发跑的，所以同屏可能同时挂着好几条
           if (obj.tool_start) {
+            const step = upsertStep(reply, obj.tool_start);
+            if (step) step.state = "running";
+            // 生成类工具开跑：再挂个「正在跑工作流」的占位。
+            // 生成要几十秒到几分钟，没有占位用户会以为对话卡死了
             if (obj.tool_start.name === "generate") {
               reply.generating = {
                 name: obj.tool_start.name,
                 args: obj.tool_start.args || {},
               };
-              nextTick(scrollToEnd);
             }
+            followStream();
+          }
+          // 工具结束（读类 / 生成 / 写类统一在这里收尾）：原地改成完成态，
+          // 点开能看到这次实际拿到了什么
+          if (obj.tool_done) {
+            const done = obj.tool_done;
+            const step = upsertStep(reply, done);
+            if (step) {
+              step.state =
+                done.ok === false ? (done.cancelled ? "skipped" : "failed") : "done";
+              step.error = done.error || "";
+              step.text = done.ok === false ? "" : traceText(done.name, done.detail);
+            }
+            followStream();
+          }
+          // 写类工具：挂出确认卡，等用户执行后回传结果。
+          // 过程流里同一条先标成「等待确认」，用户点头后再转「进行中」
+          if (obj.tool_call) {
+            const step = upsertStep(reply, obj.tool_call);
+            if (step) step.state = obj.tool_call.auto ? "running" : "waiting";
+            handleToolCall(reply, obj.tool_call);
           }
           // 生成 / 取素材的结果：图片、视频、文本直接铺在对话里
           if (obj.result) {
             reply.generating = null;
             reply.results = reply.results || [];
             reply.results.push(makeResult(obj.result));
-            nextTick(scrollToEnd);
+            followStream();
           }
           // 生成失败（工作流报错、超时、没有产物）/ 找不到素材 / 用户中断
           if (obj.tool_fail) {
@@ -447,7 +565,7 @@ async function send() {
               const prefix = obj.tool_fail.name === "generate" ? "生成失败：" : "";
               reply.text = reply.text || `${prefix}${obj.tool_fail.error}`;
             }
-            nextTick(scrollToEnd);
+            followStream();
           }
         }
       }
@@ -460,6 +578,13 @@ async function send() {
       reply.text = reply.text || err.message;
     }
   } finally {
+    // 流断了（用户停止 / 网络断开）：还挂着的条目收成「已跳过」，
+    // 否则过程流里会一直有一行在转圈
+    for (const item of reply.process) {
+      if (item.kind === "tool" && (item.state === "running" || item.state === "waiting")) {
+        item.state = "skipped";
+      }
+    }
     reply.streaming = false;
     streaming.value = false;
     controller = null;
@@ -488,12 +613,12 @@ function handleToolCall(reply, tc) {
   if (op.auto) {
     runToolOp(op).then(() => {
       reply.pendingOps.push(op);
-      nextTick(scrollToEnd);
+      followStream();
     });
     return;
   }
   reply.pendingOps.push(op);
-  nextTick(scrollToEnd);
+  followStream();
 }
 
 // ---------------------------------------------------------------- 生成产物
@@ -576,6 +701,28 @@ function scrollToEnd() {
   updateAtBottom();
 }
 
+// 流式内容继续追加（思考 / 正文 / 工具状态 / 产物）：只有用户还停在底部才跟随。
+// 他已经往上翻、或点了轮次圆点回看上文时就不再抢滚动条——两边各滚各的会打架
+function followStream() {
+  if (!atBottom.value) return;
+  // 等 DOM 更新的这一小会儿用户也可能刚好往上滚，落地前再确认一次
+  nextTick(() => {
+    if (!atBottom.value) return;
+    scrollToEnd();
+  });
+}
+
+// 往上滚（滚轮 / 触控板双指）立刻松开跟随：只等 scroll 事件会慢半拍，
+// 这期间到达的 delta 会先把人拽回底部
+function onBodyWheel(event) {
+  if (event.deltaY < 0) atBottom.value = false;
+}
+
+// 点右侧圆点跳去看上文：先松开跟随，否则 smooth 滚动途中到达的 delta 会把人拽回底部
+function onTurnJump() {
+  atBottom.value = false;
+}
+
 // 消息里的图片 / 视频是异步解码的：滚到底的那一刻它们还没有真实高度，
 // 加载完会把最后一屏重新顶出可视区。所以常驻盯着每条消息的高度：
 // 只要用户还停在底部就把滚动位置重新拉到底；用户自己往上翻（atBottom 为假）就不再跟。
@@ -586,6 +733,8 @@ function observeMessageHeights() {
   if (!body || typeof ResizeObserver === "undefined") return;
   if (!bodyObserver) {
     bodyObserver = new ResizeObserver(() => {
+      // 用户刚点开 / 收起过面板：这次高度变化是他自己弄的，别抢滚动位置
+      if (Date.now() < followPausedUntil) return;
       if (!atBottom.value) return;
       const el = bodyEl.value;
       if (el) el.scrollTop = el.scrollHeight;
@@ -616,6 +765,8 @@ function onBodyScroll() {
     lastScrollTop = top;
   }
   railRef.value?.handleScroll();
+  // 滚动位置变了：过程行可能刚被顶出去或被拉回来
+  updateLiveAffix();
 }
 
 onMounted(() => {
@@ -704,6 +855,125 @@ function onEsc(event) {
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
+}
+
+/* 顶部实时状态：过程行被顶出消息区后浮在消息上方。
+   用绝对定位而不是占一行高度，出现 / 消失时正文不会跳一下 */
+.ap-live {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--c-surface) 96%, transparent) 70%,
+    transparent
+  );
+  /* 和下面滚过的正文拉开一点层次，但别做成卡片 */
+  box-shadow: 0 10px 18px -14px var(--c-shadow);
+}
+
+/* 贴上来 / 退回去：一小段位移，别太抢眼 */
+.ap-affix-enter-active,
+.ap-affix-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.ap-affix-enter-from,
+.ap-affix-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.ap-live-bar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 12px 10px;
+  border: 0;
+  background: none;
+  color: var(--c-muted);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ap-live-bar:hover .ap-live-title {
+  color: var(--c-text);
+}
+
+/* 一直转着：说明这轮还在跑 */
+.ap-live-spin {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  animation: ap-live-spin 0.8s linear infinite;
+}
+
+@keyframes ap-live-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ap-live-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ap-live-more {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  opacity: 0.9;
+}
+
+/* 过程浮层：贴在状态条下方盖住消息区，自己滚，不动对话 */
+.ap-live-pop {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 10px;
+  right: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-surface);
+  box-shadow: 0 12px 30px var(--c-shadow);
+  color: var(--c-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 点浮层外面收起：铺满整个面板，但要压在状态条和浮层下面 */
+.ap-live-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}
+
+.ap-live-pop-enter-active,
+.ap-live-pop-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.ap-live-pop-enter-from,
+.ap-live-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .ap-title {

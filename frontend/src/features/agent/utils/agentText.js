@@ -119,11 +119,10 @@ export function textMeta(f) {
 export function hasBubble(msg) {
   return !!(
     msg.streaming ||
-    msg.reasoning ||
     displayText(msg) ||
     (msg.images && msg.images.length) ||
     (msg.files && msg.files.length) ||
-    (msg.toolTrace && msg.toolTrace.length) ||
+    (msg.process && msg.process.length) ||
     (msg.pendingOps && msg.pendingOps.length)
   );
 }
