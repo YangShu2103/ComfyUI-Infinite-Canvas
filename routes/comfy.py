@@ -51,24 +51,67 @@ async def list_loras(request):
     return web.json_response({"loras": []})
 
 
+def _input_spec_meta(spec):
+    """把 ComfyUI 的一个输入定义拆成 (类型名, 元信息)。
+
+    spec 的形态有几种（不同 ComfyUI 版本的写法不同）：
+      ["COMBO", {"options": [...]}]     新版：类型名 + 元信息
+      [["a", "b"], {...}]               旧版下拉：直接给选项列表
+      [{"显示名": "值"}, {...}]          选项是「显示名 -> 参数」的字典
+      ["INT", {"min": 0, "max": 100}]   数值
+      ["STRING", {"multiline": true}]   文本
+    """
+    if not isinstance(spec, list) or not spec:
+        return "", {}
+    first = spec[0]
+    meta = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+
+    # 旧版下拉框：第一个元素直接就是选项列表 / 字典，没有类型名
+    if isinstance(first, list):
+        return "COMBO", {"options": [str(item) for item in first], **meta}
+    if isinstance(first, dict):
+        return "COMBO", {"options": [str(item) for item in first.keys()], **meta}
+    if isinstance(first, str):
+        kind = first.upper()
+        # 新版把选项放在元信息的 options 里
+        values = meta.get("options")
+        if kind == "COMBO" and isinstance(values, list):
+            meta = {**meta, "options": [str(item) for item in values]}
+        elif kind == "COMBO" and isinstance(values, dict):
+            meta = {**meta, "options": [str(item) for item in values.keys()]}
+        return kind, meta
+    return "", {}
+
+
 async def list_node_inputs(request):
-    """节点定义里的下拉选项：用于工作流配置时自动填充 select 字段"""
+    """节点定义里的输入信息：下拉选项 + 真实类型，供工作流配置自动匹配控件
+
+    返回 {"options": {键: [选项…]}, "types": {键: "COMBO"/"INT"/…}, "meta": {键: {...}}}。
+    types / meta 是前端把参数自动映射成下拉框 / 滑块 / 开关的依据——
+    只看工作流里的值猜不出 COMBO（模型名和普通字符串长得一样）。
+    """
     class_type = str(request.query.get("class_type", "") or "").strip()
     if not class_type:
-        return web.json_response({"options": {}, "error": "缺少 class_type"}, status=400)
+        return web.json_response(
+            {"options": {}, "types": {}, "meta": {}, "error": "缺少 class_type"}, status=400
+        )
     origin = _comfy_base(request)
     cache_key = f"{origin}|{class_type}"
-    if cache_key in _NODE_INPUTS_CACHE:
-        return web.json_response({"options": _NODE_INPUTS_CACHE[cache_key]})
+    cached = _NODE_INPUTS_CACHE.get(cache_key)
+    if cached and isinstance(cached, dict) and "types" in cached:
+        return web.json_response(cached)
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(f"{origin}/object_info/{quote(class_type)}") as response:
                 if response.status != 200:
-                    return web.json_response({"options": {}, "error": "节点类型不存在"})
+                    return web.json_response(
+                        {"options": {}, "types": {}, "meta": {}, "error": "节点类型不存在"}
+                    )
                 body = await response.json(content_type=None)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"options": {}, "error": f"连接 ComfyUI 失败: {exc}"}, status=502
+            {"options": {}, "types": {}, "meta": {}, "error": f"连接 ComfyUI 失败: {exc}"},
+            status=502,
         )
 
     info = (body or {}).get(class_type)
@@ -78,27 +121,27 @@ async def list_node_inputs(request):
         info = values[0] if len(values) == 1 else {}
     groups = info.get("input") or {}
     options = {}
+    types = {}
+    meta_out = {}
     for group in ("required", "optional"):
         for key, spec in (groups.get(group) or {}).items():
-            if not isinstance(spec, list) or not spec:
+            kind, meta = _input_spec_meta(spec)
+            if not kind:
                 continue
-            first = spec[0]
-            # 选项既可能是列表，也可能是「显示名 -> 参数」的字典；
-            # 新版输入定义还会写成 ["COMBO", {"options": [...]}]
-            if isinstance(first, list):
-                options[key] = [str(item) for item in first]
-            elif isinstance(first, dict):
-                options[key] = [str(item) for item in first.keys()]
-            elif isinstance(first, str):
-                meta = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-                values = meta.get("options")
-                if isinstance(values, list):
-                    options[key] = [str(item) for item in values]
-                elif isinstance(values, dict):
-                    options[key] = [str(item) for item in values.keys()]
-    if options:
-        _NODE_INPUTS_CACHE[cache_key] = options
-    return web.json_response({"options": options})
+            if isinstance(meta.get("options"), list) and meta["options"]:
+                options[key] = meta["options"]
+            types[key] = kind
+            # 只回传前端用得上的数值 / 文本线索，别把整个元信息塞过去
+            brief = {}
+            for field in ("min", "max", "step", "default", "multiline"):
+                if field in meta:
+                    brief[field] = meta[field]
+            if brief:
+                meta_out[key] = brief
+    payload = {"options": options, "types": types, "meta": meta_out}
+    if types:
+        _NODE_INPUTS_CACHE[cache_key] = payload
+    return web.json_response(payload)
 
 
 async def execute_workflow(request):

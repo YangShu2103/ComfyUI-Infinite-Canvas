@@ -59,6 +59,63 @@ export function guessFieldType(value, key) {
   return "text";
 }
 
+// ---------------------------------------------------------------- ComfyUI 类型 -> 画布控件
+// 只看工作流里的值分不出 COMBO（模型名和普通字符串长得一样），
+// 所以启用字段时按 /object_info 给的真实类型挑控件，见 matchFieldType。
+
+// 这几个字段在任何节点上都要走画布自己的控件，不能被 ComfyUI 类型覆盖：
+// ImagePicker 的 image_paths 是 STRING，但画布上要当图像列表用
+const CUSTOM_KEYS = new Map([
+  ["image_paths", "image_list"],
+  ["lora_bundle", "lora"],
+]);
+
+/**
+ * 按 ComfyUI 的真实类型给出初始控件类型。
+ *
+ * @param {object} opts
+ * @param {string} opts.key      输入名
+ * @param {string} opts.nodeType 节点类名
+ * @param {string} opts.kind     ComfyUI 类型（COMBO / INT / FLOAT / BOOLEAN / STRING…）
+ * @param {object} opts.meta     min / max / step / multiline 等
+ * @returns {string|null} 命中的画布控件类型，判断不了时返回 null（调用方退回 guessFieldType）
+ */
+export function matchFieldType({ key, nodeType, kind, meta }) {
+  // 1. 画布自己的控件优先：图像列表 / 多 LoRA / 边界框语义和 ComfyUI 类型无关
+  const custom = CUSTOM_KEYS.get(key);
+  if (custom) return custom;
+  if (nodeType === "MossBbox" || /bbox/i.test(String(nodeType || ""))) return "bbox";
+  if (!kind) return null;
+
+  const type = String(kind).toUpperCase();
+  // 2. 下拉框：有选项才用下拉，没选项用文本兜底
+  if (type === "COMBO") return "select";
+  // 3. 布尔就是开关
+  if (type === "BOOLEAN") return "switch";
+  // 4. 数值：有 min/max 才给滑块，否则数字框（种子、步数这类范围夸张的不适合滑块）
+  if (type === "INT" || type === "FLOAT") {
+    const hasRange =
+      meta && Number.isFinite(Number(meta.min)) && Number.isFinite(Number(meta.max));
+    return hasRange ? "slider" : "number";
+  }
+  // 5. 文本：multiline 才用多行，其余一律单行
+  if (type === "STRING") {
+    return meta && meta.multiline ? "textarea" : "text";
+  }
+  return null;
+}
+
+// 数值类控件的取值范围，直接从 ComfyUI 的元信息搬过来
+export function rangeOf(meta) {
+  const result = {};
+  if (!meta) return result;
+  for (const field of ["min", "max", "step"]) {
+    const value = Number(meta[field]);
+    if (Number.isFinite(value)) result[field] = value;
+  }
+  return result;
+}
+
 // 一行摘要，用于「默认值: xxx」这类只读展示
 export function fieldPreview(value) {
   if (isBboxValue(value)) return `${value.__value__.length} 个框`;

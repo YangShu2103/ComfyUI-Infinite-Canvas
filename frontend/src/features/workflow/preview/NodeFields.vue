@@ -15,17 +15,51 @@
 
       <div class="nf-list">
         <div v-for="entry in entries" :key="entry.key" class="nf-item">
-          <label class="nf-enable">
-            <input
-              v-model="entry.enabled"
-              type="checkbox"
-              class="nf-check"
-            />
-            <span class="nf-key" :title="entry.key">{{ entry.key }}</span>
+          <!-- 只有勾选框和参数名是 label：点整行不再切换启用状态。
+               这样拉取按钮放在同一行也不用靠 stopPropagation 抢事件 -->
+          <div class="nf-enable">
+            <label class="nf-toggle">
+              <input
+                v-model="entry.enabled"
+                type="checkbox"
+                class="nf-check"
+                @change="onEnabledChange(entry)"
+              />
+              <span class="nf-key" :title="entry.key">{{ entry.key }}</span>
+            </label>
+            <!-- 手动拉取：点一下去 ComfyUI 取这个输入的真实选项并回填 -->
+            <button
+              v-if="canFetchOptions(entry)"
+              class="nf-fetch"
+              :class="{ 'is-busy': entry.fetching }"
+              type="button"
+              :disabled="entry.fetching"
+              :title="entry.fetchNote || '从 ComfyUI 拉取该字段的选项并回填'"
+              aria-label="从 ComfyUI 拉取选项"
+              @click="fetchOptions(entry)"
+            >
+              <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
+                <path
+                  d="M10.2 5.4A4.2 4.2 0 1 0 9 8.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+                <path
+                  d="M10.6 2.2v3.4H7.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
             <span class="nf-default" :title="entry.defaultText">
               默认值: {{ entry.defaultText }}
             </span>
-          </label>
+          </div>
 
           <div v-if="entry.enabled" class="nf-detail">
             <div class="nf-row">
@@ -160,6 +194,7 @@ import {
   isMediaType,
   isSingleMedia,
   isTextType,
+  matchFieldType,
   toNumber as toNum,
 } from "../utils/fieldType.js";
 import { fetchNodeInputs } from "../../../shared/api/workflows.js";
@@ -222,60 +257,163 @@ function buildEntries() {
       mediaIndex: Number.isInteger(field?.mediaIndex) ? field.mediaIndex : "",
       primary: !!field?.primary,
       defaultText: preview(value),
+      // 工作流的原始值：手动拉选项时用来判断「默认值是否在选项里」
+      defaultRaw: value,
+      // 这个字段正在拉 ComfyUI 选项 / 上一轮拉取的结果提示
+      fetching: false,
+      fetchNote: "",
+      // 用户在这个面板里手动改过控件类型：之后不再被节点定义自动改回去
+      typeTouched: false,
     });
   }
   entries.value = list;
   lastPayload = JSON.stringify(collect());
 }
 
-// 节点定义里的下拉选项（ComfyUI object_info），打开面板时按类名拉一次
-const defOptions = ref({});
-// 只自动识别宽高比；模型 / 文件名这类选项动辄上百条，自动回填反而要手动删
-const AUTO_OPTION_KEYS = new Set(["aspect_ratio"]);
-// 只有分辨率选择器需要拉节点定义，其他节点不请求接口
-const AUTO_OPTION_TYPE = "ResolutionSelector";
+// 节点定义里的输入信息（ComfyUI object_info）：下拉选项 + 真实类型。
+// 打开面板时按类名拉一次，用来在「启用字段」时自动挑对控件（下拉框 / 滑块 / 开关…）。
+// 类名 -> 选项表的会话级缓存：来回切换节点类型不用重复请求（后端还有一层进程内缓存）
+const OPTIONS_CACHE = new Map();
 
-function fillOptions(entry) {
-  if (entry.type !== "select" || !entry.autoOptions) return;
-  const list = defOptions.value[entry.key];
-  if (!Array.isArray(list) || !list.length) return;
-  entry.options = list.map(String);
-  entry.autoOptions = false;
+function looksLikeOptions(list) {
+  return Array.isArray(list) && list.length > 0;
 }
 
-async function loadDefOptions() {
-  defOptions.value = {};
+// 刷新按钮只对已启用的字符串输入显示：
+// 没启用的字段拉回来也没地方用，先让它保持干净；数字 / 布尔没有「选项列表」这回事
+function canFetchOptions(entry) {
+  if (!entry.enabled) return false;
+  if (!entry.isString) return false;
+  if (["number", "switch", "slider", "random", "image", "audio", "video"].includes(entry.type)) {
+    return false;
+  }
+  return Boolean(props.nodeType);
+}
+
+// 把一个字段的选项换成拉到的真实列表；拉不到时保持原样，不能把用户已有配置清空
+function applyFetchedOptions(entry, list) {
+  const options = list.map(String);
+  // 工作流里的当前值不一定在 ComfyUI 的选项里（模型被删过、路径改过），
+  // 缺了就补在最前面，否则回填后默认值反而选不中
+  const current = entry.defaultRaw;
+  if (typeof current === "string" && current && !options.includes(current)) {
+    options.unshift(current);
+  }
+  entry.options = options;
+  entry.autoOptions = false;
+  entry.fetchNote = `已从 ComfyUI 拉取 ${options.length} 个选项`;
+}
+
+// 用节点定义给这个字段挑控件类型。
+// 只选类型、不填值：选项列表和数值范围都要用户自己点刷新按钮或手填，
+// 否则一勾启用就冒出一大串模型名，还得逐条删。
+// 只在「用户刚启用、还没保存过」时生效：已落盘的配置、面板里手动改过的类型都尊重原样
+function applyDefType(entry) {
+  const def = OPTIONS_CACHE.get(String(props.nodeType || ""));
+  if (!def) return;
+  if (entry.typeTouched || entry.saved) return;
+  const kind = def.types && def.types[entry.key];
+  const meta = (def.meta && def.meta[entry.key]) || {};
+  const matched = matchFieldType({
+    key: entry.key,
+    nodeType: props.nodeType,
+    kind,
+    meta,
+  });
+  if (!matched) return;
+  entry.type = matched;
+}
+
+// 拉一次节点定义：打开面板时调用，只为了拿到「每个输入是什么类型」，据此把控件选对。
+// 不会往字段里填任何值（选项 / 范围都留空），失败就静默退回按值猜测。
+// 只给「还没启用」的字段预备类型；已启用的保持原样，等用户真的勾选时才匹配
+async function loadDefTypes() {
   const type = String(props.nodeType || "");
-  if (type !== AUTO_OPTION_TYPE) return;
+  const applyToIdle = () => {
+    for (const entry of entries.value) {
+      if (!entry.enabled) applyDefType(entry);
+    }
+  };
+  if (!type || OPTIONS_CACHE.has(type)) {
+    applyToIdle();
+    return;
+  }
   try {
     const data = await fetchNodeInputs(type);
-    const map = (data && data.options) || {};
-    defOptions.value = map;
-    // 未配置过的宽高比输入直接按「下拉框」呈现，选项也自动填好
-    for (const entry of entries.value) {
-      if (!AUTO_OPTION_KEYS.has(entry.key)) continue;
-      if (entry.saved || !entry.isString || !Array.isArray(map[entry.key])) continue;
-      entry.type = "select";
+    OPTIONS_CACHE.set(type, {
+      options: (data && data.options) || {},
+      types: (data && data.types) || {},
+      meta: (data && data.meta) || {},
+    });
+    applyToIdle();
+  } catch (error) {
+    // 拿不到节点定义（ComfyUI 没起来 / 节点包缺失）就保持原来的猜测结果
+    console.warn("[Infinite-Canvas] 读取节点输入定义失败，按值推断类型", error);
+  }
+}
+
+async function fetchOptions(entry) {
+  const type = String(props.nodeType || "");
+  if (!type || entry.fetching) return;
+  const cached = OPTIONS_CACHE.get(type);
+  if (cached) {
+    const list = cached.options && cached.options[entry.key];
+    if (looksLikeOptions(list)) {
+      applyFetchedOptions(entry, list);
+    } else {
+      entry.fetchNote = "该字段在节点定义里没有可选列表";
     }
-    for (const entry of entries.value) {
-      if (AUTO_OPTION_KEYS.has(entry.key)) fillOptions(entry);
+    return;
+  }
+
+  entry.fetching = true;
+  try {
+    const data = await fetchNodeInputs(type);
+    const def = {
+      options: (data && data.options) || {},
+      types: (data && data.types) || {},
+      meta: (data && data.meta) || {},
+    };
+    OPTIONS_CACHE.set(type, def);
+    // 同一次拉取把所有符合条件的字段一起回填，省得逐个点
+    for (const other of entries.value) {
+      if (!looksLikeOptions(def.options[other.key])) continue;
+      applyFetchedOptions(other, def.options[other.key]);
+    }
+    if (!looksLikeOptions(def.options[entry.key])) {
+      entry.fetchNote = "该字段在节点定义里没有可选列表";
     }
   } catch (error) {
+    const message = (error && error.message) || String(error);
+    entry.fetchNote = `拉取失败: ${message}`;
     console.warn("[Infinite-Canvas] 读取节点下拉选项失败", error);
+  } finally {
+    entry.fetching = false;
   }
 }
 
 function onTypeChange(entry) {
-  fillOptions(entry);
+  // 用户手动选了类型就不再被节点定义覆盖
+  entry.typeTouched = true;
+  // 切成下拉框时，如果这个节点已经拉过选项就直接用，不必再点一次刷新
+  const cached = OPTIONS_CACHE.get(String(props.nodeType || ""));
+  const list = cached && cached.options && cached.options[entry.key];
+  if (looksLikeOptions(list)) applyFetchedOptions(entry, list);
+}
+
+// 启用一个字段时按 ComfyUI 的真实类型把控件选对（下拉 / 滑块 / 开关 / 多行文本）
+function onEnabledChange(entry) {
+  if (!entry.enabled) return;
+  applyDefType(entry);
 }
 
 watch(
   () => [props.visible, props.nodeId, props.nodeType],
   ([visible]) => {
-    if (visible) {
-      buildEntries();
-      loadDefOptions();
-    }
+    if (!visible) return;
+    buildEntries();
+    // 打开面板就拉一次节点定义：启用字段时要靠它把控件选对
+    loadDefTypes();
   },
   { immediate: true }
 );
@@ -443,10 +581,19 @@ function close() {
   background: var(--c-surface-2);
 }
 
+/* 标题行：勾选框 + 参数名 + 拉取按钮在左，默认值推到最右 */
 .nf-enable {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 勾选热区只到参数名为止，不占整行 */
+.nf-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   cursor: pointer;
 }
 
@@ -502,7 +649,11 @@ function close() {
   background: var(--accent-yellow);
 }
 
+/* 参数名按内容宽度，太长时才省略；拉取按钮紧跟在它后面 */
 .nf-key {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   font-size: 12px;
   color: var(--c-text);
   white-space: nowrap;
@@ -510,24 +661,66 @@ function close() {
   text-overflow: ellipsis;
 }
 
+/* 从 ComfyUI 拉选项的小刷新按钮：贴在字段名右边。
+   边框保持原来的灰，只把图标本体设成强调色——「这里可以拉取」要一眼看见 */
+.nf-fetch {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-yellow);
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+/* 悬停只提亮边框和背景，图标已经是强调色了，不用再变 */
+.nf-fetch:hover {
+  border-color: var(--c-border-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.nf-fetch.is-busy {
+  border-color: var(--c-border-strong);
+  background: rgba(255, 255, 255, 0.06);
+  cursor: progress;
+}
+
+/* 转圈：拉取期间图标整体旋转 */
+.nf-fetch.is-busy svg {
+  animation: nf-spin 0.9s linear infinite;
+}
+
+@keyframes nf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 默认值贴最右，最多占一半宽；margin-left:auto 把它推过去 */
 .nf-default {
   margin-left: auto;
-  flex: 0 1 auto;
+  flex: 0 1 50%;
   min-width: 0;
   font-size: 11px;
   color: var(--c-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-align: right;
 }
 
+/* 展开区：不再画横跨整行的虚线，只用间距把标题和控件分开 */
 .nf-detail {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--c-line);
 }
 
 .nf-row {
