@@ -883,6 +883,8 @@ provide("canvasGraph", {
   createShot,
   canvasPoint,
   addNode,
+  // 文本产物「加到画布」要建纯文本节点，不是工作流节点
+  spawnPromptNode,
   slotInView,
   reportCanvasSnapshot,
   runShotNode,

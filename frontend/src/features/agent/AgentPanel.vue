@@ -741,7 +741,17 @@ function followStream() {
 // 往上滚（滚轮 / 触控板双指）立刻松开跟随：只等 scroll 事件会慢半拍，
 // 这期间到达的 delta 会先把人拽回底部
 function onBodyWheel(event) {
-  if (event.deltaY < 0) atBottom.value = false;
+  if (event.deltaY >= 0) return;
+  const body = bodyEl.value;
+  if (!body) return;
+  // 滚轮落在消息里的可滚动区域上时（操作卡片、展开的返回内容、代码块），
+  // wheel 会冒泡到这里，但对话窗口本身没动，不能据此认定「用户在看上文」。
+  // 不排掉的话在卡片里往上滚一下就会冒出「回到底部」，而且再也收不回去——
+  // 内部元素滚动不会让 body 派发 scroll 事件，updateAtBottom 没有机会纠正
+  for (let node = event.target; node && node !== body; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight + 1) return;
+  }
+  atBottom.value = false;
 }
 
 // 点右侧圆点跳去看上文：先松开跟随，否则 smooth 滚动途中到达的 delta 会把人拽回底部

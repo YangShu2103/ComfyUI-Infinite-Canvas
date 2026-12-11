@@ -152,6 +152,15 @@ _ACTION_RE = re.compile(
     r"删除|反推|工作流|运行|重跑|再跑|再来一张|继续"
 )
 
+# 工具轮数用完后补的收尾轮：不挂 tools，只让模型把已有结果讲完。
+# 没有这一轮的话，循环走完就直接 write_eof，用户看到画布被改了、对话却说半句就断了，
+# 也分不清是「做完了」还是「卡住了」
+_ROUNDS_DONE_PROMPT = (
+    "（系统提醒）本次的工具调用轮数已经用完，不能再调用任何工具了。"
+    "请直接用文字汇报：已经做完了什么、哪些还没做、没做的部分建议下一步怎么做。"
+    "不要假装自己又调用了工具。"
+)
+
 def _reply_needs_nudge(reply, raw_messages):
     """这一轮是不是「等于没答」，而用户明显在等一个结果"""
     plain = re.sub(r"[\s，。！？、,.!?~～…:：]", "", reply or "")
@@ -328,9 +337,24 @@ async def agent_chat(request):
             # 本轮已经推给用户看过的文本：show_asset 再贴同一份就跳过，
             # 否则同一段 txt 会出现「工作流名」和「素材」两张一模一样的卡
             shown_texts = set()
-            for _round in range(rounds):
+            # 多留一轮收尾：rounds 轮工具用完后，再要一次「不挂 tools」的回答，
+            # 让模型把进展讲完再结束。不加这一轮的话，循环走完直接 write_eof，
+            # 界面上就是画布被改了、对话却说半句就断了
+            for _round in range(rounds + 1):
+                final_round = _round >= rounds
+                if final_round:
+                    # 先给用户一句明话：不然模型只说「还有没做完的」，用户会以为它偷懒，
+                    # 不知道是配置里的工具轮数到了顶（模型配置 → 高级配置 → 工具轮数）
+                    await resp.write(
+                        sse(
+                            {
+                                "delta": f"（本次已用完 {rounds} 轮工具调用上限，以下是当前进展）\n\n"
+                            }
+                        )
+                    )
+                    messages.append({"role": "user", "content": _ROUNDS_DONE_PROMPT})
                 body = {"model": model, "messages": messages, "stream": True}
-                if specs:
+                if specs and not final_round:
                     body["tools"] = specs
                     body["tool_choice"] = "auto"
                 # 采样参数 / 输出上限：填了才发，留空就是服务商默认
@@ -338,7 +362,7 @@ async def agent_chat(request):
                 # 上下文用量只报上游实测值，不推估算：估的数看着像真的，反而误导。
                 # estimate 仍然算，但只用来把「系统 / 工具 / 消息」的拆分按比例
                 # 缩放到上游给的真实总数上（上游只回总数，不给拆分）
-                estimate = _usage_payload(messages, cfg, specs)
+                estimate = _usage_payload(messages, cfg, [] if final_round else specs)
                 # 让上游在流末尾多给一帧 usage（真实 prompt_tokens）
                 if base_url not in _NO_STREAM_USAGE:
                     body["stream_options"] = {"include_usage": True}
@@ -453,6 +477,9 @@ async def agent_chat(request):
                 # 模型不再调工具：回答完毕，结束循环
                 if finish_reason != "tool_calls" or not tool_calls:
                     reply_text = "".join(round_text).strip()
+                    # 收尾轮本来就没挂工具，再 nudge 让它「直接调工具」只会更糟
+                    if final_round:
+                        break
                     # 只回了寒暄就收尾时，把原话塞回历史提醒它重来一次，
                     # 否则用户明明让它跑工作流，界面上只留下一句「你好」
                     if (
@@ -464,6 +491,11 @@ async def agent_chat(request):
                         messages.append({"role": "assistant", "content": reply_text})
                         messages.append({"role": "user", "content": _NUDGE_PROMPT})
                         continue
+                    break
+
+                # 收尾轮不执行任何工具：上游偶尔无视「这次没挂 tools」仍然回 tool_calls，
+                # 这里直接结束，避免轮数已经用完还在改画布
+                if final_round:
                     break
 
                 # 把模型的 tool_calls 消息塞回历史，再逐个执行拿结果。

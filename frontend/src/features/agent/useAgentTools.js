@@ -228,30 +228,43 @@ async function executeTool(name, args) {
     case "run_node": {
       const node = findNodeByTitle(args.nodeTitle);
       if (!node) throw nodeNotFound(args.nodeTitle);
+      // 没选工作流的节点提交必失败，而 runShotNode 是异步的（不 await），
+      // 不在这里先拦，工具会回「已提交」、实际什么都没跑
+      if (!node.data?.workflow) throw new Error(`节点「${args.nodeTitle}」还没有选择工作流`);
+      // 提交失败（上传失败 / ComfyUI 拒单）不会回到工具结果里，只会变成静默的
+      // unhandled rejection，界面上就是「说已提交，节点一直不动」。这里兜住并提示
+      const submit = (id) => {
+        Promise.resolve(graph.runShotNode(id)).catch((err) => {
+          toast.error(`「${args.nodeTitle}」提交失败：${err?.message || err}`);
+        });
+      };
       // mode=rerun：原地重跑，先丢弃节点上已有的产物，新结果覆盖回该节点。
       // 否则（默认 dispatch）和画布上点运行一致：有产物就派发下游，原节点保留
       const rerun = String(args.mode || "").trim() === "rerun";
       const ownCount = (node.data?.media || []).length;
       if (rerun) {
         graph.setNodeMedia?.(node.id, []);
-        graph.runShotNode(node.id);
+        submit(node.id);
         // 节点本来是空的时候没有「产物被丢弃」这回事，说成丢弃只会让人以为删了东西
         return {
           ok: true,
           message: ownCount
-            ? `已原地重跑「${args.nodeTitle}」，原有 ${ownCount} 张产物已丢弃，新结果会覆盖到该节点`
-            : `已提交运行「${args.nodeTitle}」，结果会填到这个节点`,
+            ? `已原地重跑「${args.nodeTitle}」（异步，立即返回；原有 ${ownCount} 张产物已丢弃，新结果会覆盖到该节点）`
+            : `已提交运行「${args.nodeTitle}」（异步，立即返回，只提交了这一个节点），结果会填到这个节点`,
         };
       }
       const inPlace = !!node.data?.fromPreprocess;
       const inputCount = (node.data?.inputMedia || []).length;
       const targetId = !inPlace && ownCount ? graph.spawnChildNode(node.id) : node.id;
-      graph.runShotNode(targetId);
+      submit(targetId);
+      // 「异步、只提交了这一个」要写明：不写的话模型会以为调用返回就等于跑完了，
+      // 于是跑一个就停下来汇报，后面几个节点等用户催（2026-12-11 真实案例）
       return {
         ok: true,
         message:
           targetId === node.id
-            ? `已提交运行「${args.nodeTitle}」${inputCount ? `，用 ${inputCount} 张上游素材作输入` : ""}，结果会填到这个节点`
+            ? `已提交运行「${args.nodeTitle}」（异步，立即返回，只提交了这一个节点）`
+              + `${inputCount ? `，用 ${inputCount} 张上游素材作输入` : ""}，结果会填到这个节点`
             : `「${args.nodeTitle}」自身已有 ${ownCount} 张产物，已派发一个新的下游节点运行，`
               + "结果落在新节点上（画布上会多出一个节点）",
       };
@@ -299,20 +312,45 @@ async function executeTool(name, args) {
   }
 }
 
-// 把这次生成的产物摆到画布上：新开一个节点，素材直接用现成的 /view 引用
+// 把这次生成的产物摆到画布上：新开一个节点，素材直接用现成的 /view 引用。
+// 返回是否真的加上了：调用方据此给用户一句提示，
+// 不然取不到素材时按钮点下去毫无反应
 function addResultToCanvas(res) {
   const items = graph.itemsFromRefs?.(res.refs || []);
-  if (!items || !items.length) return;
+  if (!items || !items.length) return false;
   // 单独进撤销栈：加错了能 Ctrl+Z 退回去
   graph.captureUndo?.();
   // 落在当前视窗中心，并复用画布的占位计算：被占用了就往下挪，不会压在已有节点上
   const slot = graph.slotInView?.() || { x: (graph.viewport?.value?.x || 0) + 240, y: (graph.viewport?.value?.y || 0) + 180 };
   const id = graph.addNode(slot);
-  if (!id) return;
+  if (!id) return false;
   graph.appendItems?.(id, items);
   // 节点标题用工作流名（取素材时是「素材」），方便一眼看出这批文件是哪来的
   const title = res.label || res.workflow;
   if (title) graph.renameNode?.(id, title);
+  return true;
+}
+
+// 把文本产物摆到画布上：新建一个纯文本节点（不是工作流节点）。
+// 文本节点只装提示词、不绑工作流，之后可以连线给工作流节点当输入
+function addTextToCanvas(text, label = "") {
+  const value = String(text || "");
+  if (!value.trim()) return false;
+  // 和图片产物同一套占位：落在视窗中心，撞上已有节点会往下挪
+  const slot = graph.slotInView?.() || { x: 0, y: 0 };
+  // spawnPromptNode 内部已经 captureUndo(true)，加错了能 Ctrl+Z 退回去
+  const id = graph.spawnPromptNode?.(slot);
+  if (!id) return false;
+  const node = graph.findNode?.(id);
+  if (!node) return false;
+  node.data.text = value;
+  // 标题用工作流名（反推 / 打标…），一眼看出这段字是哪来的。
+  // autoTitle 关掉，否则产物落定时会被文件名覆盖
+  if (label) {
+    node.data.title = label;
+    node.data.autoTitle = false;
+  }
+  return true;
 }
 
 async function runToolOp(op) {
@@ -387,6 +425,7 @@ async function stopGenerating(msg) {
   return {
     executeTool,
     addResultToCanvas,
+    addTextToCanvas,
     runToolOp,
     dismissOps,
     stopGenerating,

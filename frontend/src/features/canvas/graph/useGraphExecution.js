@@ -512,6 +512,27 @@ export function useGraphExecution({
     finishPrompt(nodeId, promptId, data.images || [], data.texts || []);
   }
 
+  // 已经接单、但还没走到提交（拉字段 / 等上传 / 等上游）的节点。
+  // 必须单独占位：runShotNode 是异步启动、立刻返回的，而 runStates 要等
+  // submitExecution 之后的 trackPrompt 才设。中间这几百毫秒里，
+  // 下游的 waitUpstreamsFree 查 nodeBusy 会得到「空闲」，于是下游不等上游产物
+  // 就提交给 ComfyUI（AI 连着发多个 run_node 时必然踩到，结果下游拿空输入跑）
+  function markScheduling(nodeId) {
+    runStates[nodeId] = {
+      status: "scheduling",
+      error: "",
+      position: 0,
+      promptId: "",
+      startedAt: Date.now(),
+    };
+  }
+
+  // 只清自己那一种：期间可能已经被 markWaiting / trackPrompt 接管，
+  // 无脑 delete 会把真实的排队态也删掉
+  function clearScheduling(nodeId) {
+    if (runStates[nodeId]?.status === "scheduling") delete runStates[nodeId];
+  }
+
   // 素材还在上传时，下游节点先以 uploading 状态占位；上传落定后由 trackPrompt 接管
   function markUploading(nodeId) {
     runStates[nodeId] = {
@@ -527,8 +548,10 @@ export function useGraphExecution({
     if (runStates[nodeId]?.status === "uploading") delete runStates[nodeId];
   }
 
-  // 节点是否还在活动：上传素材 / 等上游 / 排队 / 运行 / 刚完成还没同步下游
-  const ACTIVE_STATUSES = new Set(["uploading", "waiting", "queued", "running", "done"]);
+  // 节点是否还在活动：已接单 / 上传素材 / 等上游 / 排队 / 运行 / 刚完成还没同步下游
+  const ACTIVE_STATUSES = new Set([
+    "scheduling", "uploading", "waiting", "queued", "running", "done",
+  ]);
 
   function nodeBusy(nodeId) {
     const state = runStates[nodeId];
@@ -822,6 +845,7 @@ export function useGraphExecution({
     runStates, preprocessStates, edgeFlow, toggleEdgeFlow, setRunScope,
     submitExecution, trackPrompt, restoreRunStates, abortPrompt,
     markUploading, clearUploading, markWaiting, clearWaiting, nodeBusy,
+    markScheduling, clearScheduling,
     uploadAsset, replaceMediaItem,
     spawnDetachedNode, spawnMediaNodeAt, spawnItemsNodeAt,
   };

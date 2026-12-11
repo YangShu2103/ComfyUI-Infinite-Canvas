@@ -35,10 +35,29 @@
         class="ap-gen-act"
         type="button"
         title="把这次生成的产物摆到画布上"
-        @click="addResultToCanvas(res)"
+        @click="pushResultToCanvas(res)"
       >
         加到画布
       </button>
+      <!-- 只有一个文本产物时，动作和图片卡一样放在标题行里 -->
+      <div v-if="res.texts && res.texts.length === 1" class="ap-gen-headacts">
+        <button
+          class="ap-gen-act"
+          type="button"
+          title="把这段文字建成画布上的文本节点"
+          @click="pushTextToCanvas(res.texts[0], res.label || res.workflow)"
+        >
+          加到画布
+        </button>
+        <button
+          class="ap-gen-act"
+          type="button"
+          title="复制这段文字"
+          @click="copyResultText(res.texts[0])"
+        >
+          复制
+        </button>
+      </div>
     </div>
     <div v-if="res.items.length" class="ap-gen-grid" :class="`is-${res.items.length > 1 ? 'multi' : 'single'}`">
       <!-- 产物可以直接拖到画布：落空白处新建节点，落节点上给它追加素材；
@@ -84,14 +103,40 @@
         <span v-else class="ap-gen-file">{{ item.name }}</span>
       </div>
     </div>
-    <pre v-for="(text, ti) in res.texts" :key="`t${ti}`" class="ap-gen-text">{{ text }}</pre>
+    <!-- 文本产物（反推 / 打标 / 润色这类工作流）。
+         一段的时候动作在标题行里；多段（打标一次出好几条）每段各自带动作，
+         标题行放不下，退化成贴在各自文本框上方 -->
+    <template v-for="(text, ti) in res.texts" :key="`t${ti}`">
+      <div v-if="res.texts.length > 1" class="ap-gen-textbar">
+        <span class="ap-gen-textno">文本 {{ ti + 1 }}</span>
+        <button
+          class="ap-gen-act"
+          type="button"
+          title="把这段文字建成画布上的文本节点"
+          @click="pushTextToCanvas(text, res.label || res.workflow)"
+        >
+          加到画布
+        </button>
+        <button
+          class="ap-gen-act"
+          type="button"
+          title="复制这段文字"
+          @click="copyResultText(text)"
+        >
+          复制
+        </button>
+      </div>
+      <pre class="ap-gen-text">{{ text }}</pre>
+    </template>
   </div>
 </template>
 
 <script setup>
 import { computed } from "vue";
+import { toast } from "../../../shared/useToast.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { setDragPreview } from "../../../shared/dragPreview.js";
+import { copyText } from "../utils/agentText.js";
 import { useAgentTools } from "../useAgentTools.js";
 import { openPreview } from "../useAgentPreview.js";
 
@@ -100,7 +145,26 @@ const props = defineProps({
   msg: { type: Object, required: true },
 });
 
-const { addResultToCanvas, stopGenerating } = useAgentTools();
+const { addResultToCanvas, addTextToCanvas, stopGenerating } = useAgentTools();
+
+// 图片 / 视频产物的「加到画布」：和文本产物一样给一句反馈，
+// 取不到素材时不能点了没反应
+function pushResultToCanvas(res) {
+  if (addResultToCanvas(res)) toast("已加到画布");
+  else toast.error("加到画布失败");
+}
+
+// 文本产物的两个小动作：复制到剪贴板 / 建成画布上的文本节点
+async function copyResultText(text) {
+  const ok = await copyText(String(text || ""));
+  if (ok) toast("已复制");
+  else toast.error("复制失败，请手动选中");
+}
+
+function pushTextToCanvas(text, label) {
+  if (addTextToCanvas(text, label)) toast("已加到画布");
+  else toast.error("加到画布失败");
+}
 
 // 生成状态由后端 SSE 的 progress 帧更新：{status, pct, value, max, position}
 const progressPct = computed(() => {
@@ -373,6 +437,45 @@ function onItemDragStart(event, res, index) {
   padding: 10px;
   font-size: 12px;
   word-break: break-all;
+}
+
+/* 标题行右侧的按钮组：文本产物和图片产物一样，动作跟标题同一行 */
+.ap-gen-headacts {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ap-gen-headacts .ap-gen-act {
+  margin-left: 0;
+}
+
+/* 标题行下面直接跟文本框：别再叠一份上间距 */
+.ap-gen-head + .ap-gen-text {
+  margin-top: 0;
+}
+
+/* 多段文本时每段上方的小工具条：左侧标序号，右侧是动作 */
+.ap-gen-textbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ap-gen-textbar .ap-gen-act {
+  margin-left: 0;
+}
+
+.ap-gen-textno {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--c-muted);
+}
+
+/* 紧跟着工具条的文本框：别再多叠一份上间距，否则按钮和文字离太远 */
+.ap-gen-textbar + .ap-gen-text {
+  margin-top: 4px;
 }
 
 /* 文本类产物（SaveText 之类）：等宽排版，长行折行不横向滚动 */

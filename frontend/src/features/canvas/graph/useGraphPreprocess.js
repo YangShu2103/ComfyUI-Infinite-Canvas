@@ -26,6 +26,8 @@ export function useGraphPreprocess({
   nodeBusy,
   markWaiting,
   clearWaiting,
+  markScheduling,
+  clearScheduling,
   trackPrompt,
   abortPrompt,
 }) {
@@ -263,15 +265,35 @@ export function useGraphPreprocess({
     const workflow = node.data.workflow;
     if (!workflow) throw new Error("任务还没有选择工作流");
 
+    // 入口先占位，且必须在第一个 await 之前：下面的等上游 / 拉字段 / 等上传
+    // 都是异步的，这几百毫秒里 runStates 还没有这个节点，下游的 waitUpstreamsFree
+    // 查 nodeBusy 会得到「空闲」，于是下游不等上游产物就提交给 ComfyUI——
+    // AI 连着发多个 run_node（A→B→C）时必然踩到，表现就是 B 没用到 A 的图
+    markScheduling(nodeId);
+    // 中途放弃时要把占位撤掉。只清自己那一种状态：可能已被 waiting / queued 接管
+    const dropPlaceholder = () => {
+      clearWaiting(nodeId);
+      clearScheduling(nodeId);
+    };
+
     try {
       // 勾了"等待上一个分镜"的分镜节点会有一条来自上一分镜的连线：
       // 上游还在跑就先进入等待态，跑完再拿它的产物提交
-      if (!(await waitUpstreamsFree(nodeId))) return;
-      if (!flow.findNode(nodeId)) return;
+      if (!(await waitUpstreamsFree(nodeId))) {
+        dropPlaceholder();
+        return;
+      }
+      if (!flow.findNode(nodeId)) {
+        dropPlaceholder();
+        return;
+      }
 
       // 等上一个任务真正提交出去再提交自己，避免字段请求慢的任务被后面的插队
       if (gate) await gate;
-      if (!flow.findNode(nodeId)) return;
+      if (!flow.findNode(nodeId)) {
+        dropPlaceholder();
+        return;
+      }
 
       const media = node.data.inputMedia || [];
       const uploadIds = media
@@ -306,7 +328,10 @@ export function useGraphPreprocess({
       }
 
       // 拉字段 / 等上传期间节点可能已被删掉
-      if (!flow.findNode(nodeId)) return;
+      if (!flow.findNode(nodeId)) {
+        dropPlaceholder();
+        return;
+      }
 
       // 和普通节点一致：把上游素材里的图片按顺序交给工作流的载图节点
       const imageRefs = media
@@ -322,7 +347,7 @@ export function useGraphPreprocess({
       const { promptId, previewNodes } = await submitExecution({ workflow, params, imageRefs });
       trackPrompt(nodeId, promptId, 0, previewNodes);
     } catch (error) {
-      clearWaiting(nodeId);
+      dropPlaceholder();
       clearUploading(nodeId);
       throw error;
     }

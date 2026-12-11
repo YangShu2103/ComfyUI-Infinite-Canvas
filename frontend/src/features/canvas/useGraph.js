@@ -302,7 +302,7 @@ export function useGraph() {
   });
   const {
     submitExecution, trackPrompt, abortPrompt, markUploading, clearUploading,
-    markWaiting, clearWaiting, nodeBusy,
+    markWaiting, clearWaiting, nodeBusy, markScheduling, clearScheduling,
   } = exec;
 
   // ------------------------------------------------------------ 预处理
@@ -325,6 +325,8 @@ export function useGraph() {
     nodeBusy,
     markWaiting,
     clearWaiting,
+    markScheduling,
+    clearScheduling,
     trackPrompt,
     abortPrompt: (...args) => abortPrompt(...args),
     runStates,
