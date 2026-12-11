@@ -1,0 +1,338 @@
+"""生成类工具：跑一次 ComfyUI 工作流，并把采样进度 / 队列位置推给前端。
+
+产物留在 ComfyUI 的 output 目录，前端用 /view 显示在对话里；
+真正的结果仍由 /history 轮询决定，WebSocket 只负责进度。
+"""
+
+import asyncio
+import inspect
+import json
+import time
+import uuid
+
+from ...workflows import _list_workflows
+from .fields import _fit_field_value
+
+
+def _normalize_image_paths(workflow):
+    """把 image_paths 这类「JSON 字符串数组」的输入统一成合法数组。
+
+    模型和用户都可能直接给单个文件名（甚至 "output/xxx.png"），原样提交到
+    ImagePicker 会在 json.loads 处报「Expecting value: line 1 column 1 (char 0)」。
+    这里顺手把文件接进 input 目录，output 里刚生成的产物也能直接拿来当输入。
+    """
+    from ...media import _resolve_media_value
+
+    for node in workflow.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict) or "image_paths" not in inputs:
+            continue
+        value = inputs["image_paths"]
+        # 连线是 [上游节点id, 输出序号]，不能当值处理
+        if (
+            isinstance(value, list)
+            and len(value) == 2
+            and isinstance(value[0], str)
+            and value[0] in workflow
+        ):
+            continue
+        inputs["image_paths"] = _resolve_media_value(value, "image_list")
+
+
+# ---------------------------------------------------------------- 生成类工具执行
+# 和服务端「跑一次工作流」走同一条路：读工作流 → 注入提示词 / 参数 → 提交 /prompt
+# → 轮询 /history → 收产物。产物留在 ComfyUI 的 output 目录，前端用 /view 显示在对话里。
+
+
+def _pick_prompt_field(fields):
+    """主提示词字段：优先显式标记的，其次第一个文本类字段"""
+    for field in fields:
+        if field.get("primary"):
+            return field
+    for field in fields:
+        if field.get("type") in ("text", "textarea"):
+            return field
+    return None
+
+
+# 采样进度最小推送间隔：ComfyUI 每一步都发一帧，原样转成 SSE 会把流刷爆
+_PROGRESS_MIN_INTERVAL = 0.4
+
+
+def _ws_url(origin):
+    """http(s) 地址转 ws(s)，后端连的是本机回环，不经过反向代理"""
+    text = str(origin or "").rstrip("/")
+    if text.startswith("https://"):
+        return "wss://" + text[len("https://"):]
+    if text.startswith("http://"):
+        return "ws://" + text[len("http://"):]
+    return text
+
+
+def _sampling_frame(info, kind):
+    """从 progress / progress_state 两种帧里取采样进度。
+
+    ComfyUI 新旧版本发的帧不一样：老版本是 {value, max}，
+    新版本的 progress_state 把每个节点的进度放在 nodes{node_id: {value, max, state}} 里。
+    取不到就返回 None，让调用方跳过这一帧。
+    """
+    def pack(value, total):
+        if isinstance(value, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            return value, total, int(max(0, min(100, round(value * 100 / total))))
+        return None
+
+    if kind == "progress":
+        return pack(info.get("value"), info.get("max"))
+
+    nodes = info.get("nodes")
+    if not isinstance(nodes, dict):
+        return None
+    for node in nodes.values():
+        if not isinstance(node, dict):
+            continue
+        state = node.get("state")
+        if state not in (None, "", "running"):
+            continue
+        packed = pack(node.get("value"), node.get("max"))
+        if packed:
+            return packed
+    return None
+
+
+async def _watch_progress(origin, prompt_id, cancel, on_progress):
+    """订阅 ComfyUI 的 /ws，把采样进度转成回调。
+
+    为什么不用轮询：/history 只有「跑完没」，没有百分比；采样进度只在 WebSocket 上。
+    连不上 / 上游不推都不影响主流程——真正的结果仍由 /history 轮询决定。
+    """
+    if on_progress is None:
+        return
+    import aiohttp
+
+    client_id = f"infinite-canvas-{uuid.uuid4().hex[:12]}"
+    last_sent = 0.0
+    last_pct = -1
+
+    async def emit(info, force=False):
+        nonlocal last_sent
+        now = time.monotonic()
+        if not force and now - last_sent < _PROGRESS_MIN_INTERVAL:
+            return
+        last_sent = now
+        try:
+            outcome = on_progress(info)
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:
+            # 推给前端失败（连接断了）不影响任务本身
+            pass
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=120)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.ws_connect(
+                f"{_ws_url(origin)}/ws?clientId={client_id}", heartbeat=20
+            ) as ws:
+                async for message in ws:
+                    if cancel is not None and cancel.is_set():
+                        return
+                    if message.type != aiohttp.WSMsgType.TEXT:
+                        if message.type in (
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSING,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            return
+                        continue
+                    try:
+                        frame = json.loads(message.data)
+                    except Exception:
+                        continue
+                    kind = str(frame.get("type") or "")
+                    info = frame.get("data") if isinstance(frame.get("data"), dict) else {}
+                    # 同一台 ComfyUI 上可能有别的标签页 / 画布的任务：只认自己的 prompt_id
+                    owner = info.get("prompt_id")
+                    if owner and str(owner) != str(prompt_id):
+                        continue
+                    if kind in ("progress", "progress_state"):
+                        packed = _sampling_frame(info, kind)
+                        if packed is None:
+                            continue
+                        value, total, pct = packed
+                        if pct == last_pct:
+                            continue
+                        last_pct = pct
+                        await emit(
+                            {
+                                "status": "sampling",
+                                "pct": pct,
+                                "value": value,
+                                "max": total,
+                                "node": str(info.get("node") or info.get("node_id") or ""),
+                            }
+                        )
+                    elif kind == "execution_start":
+                        await emit({"status": "running"}, force=True)
+                    elif kind == "executing" and info.get("node") is None:
+                        # 所有节点执行完：让前端把进度条收掉，结果由 /history 跟上
+                        await emit({"status": "finished"}, force=True)
+                        return
+                    elif kind in ("execution_success", "execution_interrupted"):
+                        await emit({"status": "finished"}, force=True)
+                        return
+                    elif kind == "execution_error":
+                        await emit({"status": "failed"}, force=True)
+                        return
+    except Exception:
+        # WebSocket 不可用 / 被上游拒绝：静默退回队列位置 + 轮询
+        return
+
+
+async def _emit_queue_position(session, origin, prompt_id, on_progress):
+    """刚提交时先报一次队列位置：排在别人后面时，前端至少知道还要等"""
+    if on_progress is None:
+        return
+    from ...comfy import _queue_state
+
+    try:
+        state = await _queue_state(session, origin, prompt_id)
+    except Exception:
+        return
+    if not state:
+        return
+    info = {"status": state.get("status") or "running"}
+    if state.get("position"):
+        info["position"] = state["position"]
+    try:
+        outcome = on_progress(info)
+        if inspect.isawaitable(outcome):
+            await outcome
+    except Exception:
+        pass
+
+
+async def exec_generate(args, request, timeout_default=600, turn=None, on_progress=None):
+    """跑一次工作流，返回 (ok, result)。result 里带 images / texts 供前端展示。
+
+    turn 是本次对话的回合对象：提交后把 prompt_id 登记进去，
+    前端点中断时才能定位到队列里这个任务；等待期间也靠它的 cancel 提前退出。
+    on_progress 可选：队列位置 / 采样进度回调（同步或协程），用于前端进度条。
+    """
+    import aiohttp
+
+    from ...comfy import _comfy_base, _collect_outputs, _collect_texts, _prompt_error, _wait_outputs
+    from ...media import _apply_media_params, _apply_params
+    from ...workflows import _clean_fields, _load_fields, _read_workflow
+
+    name = str(args.get("workflow") or "").strip()
+    if not name:
+        items = _list_workflows()
+        name = items[0]["name"] if items else ""
+    if not name:
+        return False, {"error": "还没有可用的工作流，请先在「工作流配置」里上传"}
+    workflow = _read_workflow(name)
+    if workflow is None:
+        return False, {"error": f"工作流「{name}」不存在，先用 inspect（targets 选 workflow）确认名称"}
+
+    fields = _clean_fields(_load_fields(name), workflow)
+    params = {}
+    prompt = str(args.get("prompt") or "").strip()
+    if prompt:
+        target = _pick_prompt_field(fields)
+        if target is None:
+            return False, {"error": f"工作流「{name}」没有可填提示词的文本字段"}
+        params.setdefault(target["nodeId"], {})[target["key"]] = prompt
+
+    # 额外参数：键可以是字段 key，也可以是界面上显示的名字
+    extra = args.get("params")
+    ignored = []
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            field = next((f for f in fields if f["key"] == key or f["label"] == key), None)
+            if not field:
+                # 不是这个工作流的字段（比如提示词库里 JSON 带的 wh_ratio）：
+                # 静默丢掉会让模型以为设置成功了，这里记下来回给模型说明
+                ignored.append(str(key))
+                continue
+            fitted, problem = _fit_field_value(field, value)
+            if problem:
+                return False, {"error": problem}
+            # 图像列表在节点里是一个 JSON 字符串数组；模型直接给数组时先转成字符串，
+            # output→input 的接入在 _apply_media_params 里统一做
+            if field.get("type") == "image_list" and isinstance(fitted, list):
+                fitted = json.dumps(fitted, ensure_ascii=False)
+            params.setdefault(field["nodeId"], {})[field["key"]] = fitted
+
+    _apply_params(workflow, params)
+    _apply_media_params(workflow, name)
+    # 兜底：字段没被配成 image_list 时，image_paths 还是一行裸文件名，
+    # ImagePicker 执行时 json.loads 会直接报「Expecting value」
+    _normalize_image_paths(workflow)
+
+    origin = _comfy_base(request)
+    progress_task = None
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(f"{origin}/prompt", json={"prompt": workflow}) as response:
+                body = await response.json(content_type=None)
+                if response.status != 200:
+                    return False, {"error": _prompt_error(body)}
+                prompt_id = (body or {}).get("prompt_id")
+            if not prompt_id:
+                return False, {"error": "ComfyUI 未返回任务 id"}
+            # 登记给「中断」用：前端只知道画布，不知道 prompt_id
+            if turn is not None:
+                turn["prompt_id"] = str(prompt_id)
+            # 刚提交先报一次队列位置；随后由 WebSocket 推进采样百分比
+            await _emit_queue_position(session, origin, prompt_id, on_progress)
+            progress_task = asyncio.create_task(
+                _watch_progress(
+                    origin,
+                    prompt_id,
+                    turn["cancel"] if turn is not None else None,
+                    on_progress,
+                )
+            )
+            try:
+                try:
+                    seconds = int(args.get("timeout") or timeout_default)
+                except (TypeError, ValueError):
+                    seconds = timeout_default
+                result = await _wait_outputs(
+                    session,
+                    origin,
+                    prompt_id,
+                    timeout=max(30, min(seconds, 900)),
+                    cancel=turn["cancel"] if turn is not None else None,
+                    on_progress=on_progress,
+                )
+            finally:
+                if progress_task is not None:
+                    progress_task.cancel()
+                    await asyncio.gather(progress_task, return_exceptions=True)
+                if turn is not None:
+                    turn["prompt_id"] = ""
+    except aiohttp.ClientError as exc:
+        return False, {"error": f"连接 ComfyUI 失败: {exc}"}
+
+    if result.get("status") == "cancelled":
+        # 用户点了中断：不是失败，别让前端标红。
+        # 文案里明确写「不要重试」——模型看到工具失败常会自己再跑一遍
+        return False, {
+            "error": "用户已中断这次生成，不要重试；直接告诉用户任务已停止",
+            "cancelled": True,
+        }
+    if result.get("status") == "error":
+        return False, {"error": result.get("error") or "执行失败"}
+    if result.get("status") != "done":
+        return False, {"error": "等待超时，任务可能还在队列里跑，过一会儿可以再问我结果"}
+
+    images = _collect_outputs(result.get("outputs"))
+    texts = _collect_texts(result.get("outputs"))
+    if not images and not texts:
+        return False, {
+            "error": "跑完了但没有产物：检查工作流末尾有没有 SaveImage / SaveVideo 这类保存节点"
+        }
+    return True, {"workflow": name, "images": images, "texts": texts, "ignored": ignored}

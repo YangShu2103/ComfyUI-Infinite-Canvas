@@ -275,11 +275,18 @@ ComfyUI-Infinite-Canvas/
 │   ├── media.py           #   素材落盘
 │   ├── comfy.py           #   队列与执行
 │   ├── timeline.py        #   时间线导出
-│   ├── agent.py           #   AI 助手会话存储
-│   ├── agent_prompt.py    #   AI 助手的 system 提示词（通用层 + 画布层）
-│   ├── agent_tools.py     #   AI 助手的画布工具定义与执行
-│   └── skills.py          #   技能包扫描、解析、安装与工具白名单
-├── routes/                # 接口层，handler 按域分文件（含 skills.py 技能接口）
+│   └── agent/             #   AI 助手（后端里体量最大的一块，单独成包）
+│       ├── sessions.py    #     会话存储：uid 合并 / revision / 备份
+│       ├── prompt.py      #     system 提示词（通用层 + 画布层 + 纠偏）
+│       ├── skills.py      #     技能包扫描、安装与工具白名单
+│       └── tools/         #     画布工具
+│           ├── specs.py   #       工具 schema 与名单判定
+│           ├── turn.py    #       回合互斥（同画布同时只允许一条对话）
+│           ├── fields.py  #       字段取值对齐
+│           ├── read.py    #       读类执行：inspect / 看图 / 展示素材
+│           └── generate.py#       生成类执行：跑工作流 + 采样进度
+├── routes/                # 接口层，handler 按域分文件
+│   └── agent/             #   AI 助手接口：sessions / snapshot / config / messages / chat / pending / tool_result / skills
 ├── scripts/               # 开发用校验脚本（不随插件发布）
 ├── web/infinite_canvas.js # 前端扩展：页面右侧悬浮入口 + iframe 弹窗
 ├── docs/images/           # README 里的截图
@@ -291,7 +298,8 @@ ComfyUI-Infinite-Canvas/
 │   │   ├── library/       #     资产库 / 提示词 / 收藏夹 / 日志
 │   │   └── workflow/      #     工作流配置与字段预览
 │   ├── src/shared/        #   跨功能共用：快捷键、媒体、主题、弹窗状态、工具函数
-│   ├── src/ui/            #   通用 UI：浮窗、快捷键面板、Toast、滑块
+│   │   └── api/           #     接口请求底座（client）+ 键位 / 队列 / 工作流接口
+│   ├── src/ui/            #   通用 UI：浮窗、快捷键面板、Toast、二次确认、滑块
 │   └── dist/              #   构建产物（ComfyUI 托管 /infinite_canvas/app）
 ├── README.md
 └── LICENSE
@@ -302,7 +310,7 @@ ComfyUI-Infinite-Canvas/
 | 方法              | 路径                                             | 说明             |
 | --------------- | ---------------------------------------------- | -------------- |
 | GET             | `/infinite_canvas/api/settings`                | 读取画布设置         |
-| POST            | `/infinite_canvas/api/settings`                | 保存画布设置         |
+| GET/POST        | `/infinite_canvas/api/fab-position`            | 悬浮球位置读写        |
 | GET/POST        | `/infinite_canvas/api/keymap`                  | 快捷键键位读写        |
 | GET/POST        | `/infinite_canvas/api/agent/config`            | AI 服务配置读写（Key 不回传明文） |
 | POST            | `/infinite_canvas/api/agent/models`            | 拉取连接下可用的模型列表 |

@@ -186,9 +186,11 @@ function onItemDragStart(event, res, index) {
   flex: 1;
 }
 
-/* 运行中的任务卡：右侧「中断」，只停这个工作流，对话继续 */
+/* 运行中的任务卡：右侧「中断」，只停这个工作流，对话继续。
+   卡片里是「标题 / 进度条 / 采样」三行，按钮单独居中，不跟着第一行贴顶 */
 .ap-gen-stop {
   flex: none;
+  align-self: center;
   margin-left: auto;
   padding: 3px 9px;
   border: 1px solid var(--c-line-strong);

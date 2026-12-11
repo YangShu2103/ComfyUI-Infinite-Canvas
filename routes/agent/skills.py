@@ -4,7 +4,7 @@ import asyncio
 
 from aiohttp import web
 
-from ..core import skills as _skills
+from ...core.agent import skills as _skills
 
 
 async def list_skills(request):

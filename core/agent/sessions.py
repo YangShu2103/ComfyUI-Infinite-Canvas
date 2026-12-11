@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from .paths import _data_dir
+from ..paths import _data_dir
 
 
 def _session_dir():

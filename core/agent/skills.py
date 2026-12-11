@@ -27,7 +27,7 @@ import time
 import uuid
 import zipfile
 
-from .paths import _data_dir
+from ..paths import _data_dir
 
 # 内置技能：由代码提供，不可覆盖、不可删除
 BUILTIN_IDS = {"canvas", "chat"}
@@ -314,7 +314,7 @@ def build_system(common, canvas, skill):
 
 def tools_for_skill(skill):
     """按 mode 决定这次发给上游的工具集；返回 [] 表示连 tools 参数都不发"""
-    from . import agent_tools
+    from . import tools as agent_tools
 
     mode = skill.get("mode") or "addon"
     if mode == "chat":

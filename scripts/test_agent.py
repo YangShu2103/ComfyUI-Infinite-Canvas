@@ -121,11 +121,16 @@ def _load_package():
 
 _load_package()
 
-agent_core = importlib.import_module("infcanvas.core.agent")
+agent_sessions = importlib.import_module("infcanvas.core.agent.sessions")
 agent_routes = importlib.import_module("infcanvas.routes.agent")
-agent_tools = importlib.import_module("infcanvas.core.agent_tools")
+route_sessions = importlib.import_module("infcanvas.routes.agent.sessions")
+route_messages = importlib.import_module("infcanvas.routes.agent.messages")
+route_chat = importlib.import_module("infcanvas.routes.agent.chat")
+route_state = importlib.import_module("infcanvas.routes.agent.state")
+agent_tools = importlib.import_module("infcanvas.core.agent.tools")
+agent_tool_read = importlib.import_module("infcanvas.core.agent.tools.read")
 media = importlib.import_module("infcanvas.core.media")
-prompts = importlib.import_module("infcanvas.core.agent_prompt")
+prompts = importlib.import_module("infcanvas.core.agent.prompt")
 
 
 class FakeRequest:
@@ -188,23 +193,23 @@ class AgentToolTests(unittest.TestCase):
 
     def test_split_think_across_chunks(self):
         buf = {"on": False, "text": ""}
-        reasoning, content = agent_routes._split_think("", "a<think>b", buf)
+        reasoning, content = route_chat._split_think("", "a<think>b", buf)
         self.assertEqual(reasoning, "a")
         self.assertEqual(content, "")
         self.assertTrue(buf["on"])
-        reasoning, content = agent_routes._split_think("", "c</think>d", buf)
+        reasoning, content = route_chat._split_think("", "c</think>d", buf)
         self.assertEqual(reasoning, "bc")
         self.assertEqual(content, "d")
         self.assertFalse(buf["on"])
         # 没有思考标签时原样返回，reasoning 通道不受影响
-        reasoning, content = agent_routes._split_think("在想", "答案", {"on": False, "text": ""})
+        reasoning, content = route_chat._split_think("在想", "答案", {"on": False, "text": ""})
         self.assertEqual(reasoning, "在想")
         self.assertEqual(content, "答案")
 
     def test_estimate_tokens(self):
-        self.assertEqual(agent_routes._estimate_tokens("你好"), 2)
-        self.assertEqual(agent_routes._estimate_tokens("abcd"), 1)
-        self.assertEqual(agent_routes._estimate_tokens("你a"), 2)
+        self.assertEqual(route_messages._estimate_tokens("你好"), 2)
+        self.assertEqual(route_messages._estimate_tokens("abcd"), 1)
+        self.assertEqual(route_messages._estimate_tokens("你a"), 2)
 
     def test_ws_url(self):
         self.assertEqual(agent_tools._ws_url("http://127.0.0.1:8188"), "ws://127.0.0.1:8188")
@@ -264,7 +269,7 @@ class AgentToolTests(unittest.TestCase):
             ],
             "edges": [{"source": "n1", "target": "n2"}],
         }
-        old_getter = agent_tools._snapshot_getter
+        old_getter = agent_tool_read._snapshot_getter
         agent_tools.set_snapshot_getter(lambda: snapshot)
         try:
             ok, data = agent_tools._exec_inspect({"targets": ["canvas"]})
@@ -304,29 +309,29 @@ class AgentToolTests(unittest.TestCase):
             {"name": "", "state": "done"},
             "bad",
         ]
-        cleaned = agent_routes._clean_trace(trace)
+        cleaned = route_sessions._clean_trace(trace)
         self.assertEqual([row["name"] for row in cleaned], ["generate", "delete_node"])
-        note = agent_routes._trace_note({"trace": cleaned})
+        note = route_messages._trace_note({"trace": cleaned})
         self.assertIn("generate(workflow=W", note)
         self.assertIn("成功", note)
         self.assertIn("delete_node(nodeTitle=X)→失败", note)
 
     def test_cap_detail(self):
-        capped = agent_routes._cap_detail({"items": list(range(100)), "text": "x" * 400})
+        capped = route_chat._cap_detail({"items": list(range(100)), "text": "x" * 400})
         self.assertEqual(len(capped["items"]), 40)
         self.assertEqual(len(capped["text"]), 300)
 
     def test_reply_needs_nudge(self):
-        self.assertTrue(agent_routes._reply_needs_nudge("你好", [{"role": "user", "text": "生成一只猫"}]))
-        self.assertFalse(agent_routes._reply_needs_nudge("好的，已经为你生成完成", [{"role": "user", "text": "画猫"}]))
-        self.assertTrue(agent_routes._reply_needs_nudge("嗯", [{"role": "user", "text": "这是什么？"}]))
-        self.assertFalse(agent_routes._reply_needs_nudge("嗯", [{"role": "user", "text": "随便聊聊"}]))
+        self.assertTrue(route_chat._reply_needs_nudge("你好", [{"role": "user", "text": "生成一只猫"}]))
+        self.assertFalse(route_chat._reply_needs_nudge("好的，已经为你生成完成", [{"role": "user", "text": "画猫"}]))
+        self.assertTrue(route_chat._reply_needs_nudge("嗯", [{"role": "user", "text": "这是什么？"}]))
+        self.assertFalse(route_chat._reply_needs_nudge("嗯", [{"role": "user", "text": "随便聊聊"}]))
 
 
 # ---------------------------------------------------------------- prompt 组装
 class PromptTests(unittest.TestCase):
     def tearDown(self):
-        agent_routes._canvas_snapshots.clear()
+        route_state._canvas_snapshots.clear()
 
     def test_prompt_single_source(self):
         # 参数细节只在工具描述里：system 不再重复「键填 key 或 label」这类说明
@@ -348,7 +353,7 @@ class PromptTests(unittest.TestCase):
             },
             {"role": "user", "text": "再改一下", "ts": 3},
         ]
-        messages = agent_routes._build_messages(raw, cfg, False, None, {"mode": "addon"})
+        messages = route_messages._build_messages(raw, cfg, False, None, {"mode": "addon"})
         self.assertEqual(messages[0]["role"], "system")
         self.assertIn("画布是什么", messages[0]["content"])
         assistant = [m for m in messages if m["role"] == "assistant"][0]
@@ -356,14 +361,14 @@ class PromptTests(unittest.TestCase):
         self.assertIn("generate(workflow=W)", assistant["content"])
 
     def test_build_messages_chat_mode_drops_canvas_prompt(self):
-        messages = agent_routes._build_messages(
+        messages = route_messages._build_messages(
             [{"role": "user", "text": "你好"}], {"context_turns": 5, "context_tokens": 128}, False, None, {"mode": "chat"}
         )
         self.assertIn("你是 ComfyUI 无限画布内置的 AI 助手", messages[0]["content"])
         self.assertNotIn("画布是什么", messages[0]["content"])
 
     def test_attach_snapshot_in_place(self):
-        agent_routes._canvas_snapshots["c1"] = {
+        route_state._canvas_snapshots["c1"] = {
             "data": {
                 "nodes": [{"id": "n1", "title": "画布", "type": "workflow", "mediaCount": 1}],
                 "edges": [],
@@ -372,7 +377,7 @@ class PromptTests(unittest.TestCase):
             "seq": 1,
         }
         messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "看看画布"}]
-        agent_routes._attach_snapshot(messages, agent_routes._canvas_context("c1"))
+        route_messages._attach_snapshot(messages, route_messages._canvas_context("c1"))
         self.assertIn("画布快照", messages[-1]["content"])
         self.assertIn("「画布」", messages[-1]["content"])
         # 角色不额外增加：快照挂在最后一条 user 上，不破坏 user/assistant 交替
@@ -388,7 +393,7 @@ class PromptTests(unittest.TestCase):
                 ],
             }
         ]
-        agent_routes._attach_snapshot(messages, "节点：A")
+        route_messages._attach_snapshot(messages, "节点：A")
         self.assertEqual(messages[0]["content"][0]["type"], "text")
         self.assertIn("画布快照", messages[0]["content"][0]["text"])
         self.assertEqual(messages[0]["content"][-1]["type"], "image_url")
@@ -399,9 +404,9 @@ class SessionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self._old_dir = agent_core._session_dir
-        agent_core._session_dir = lambda: self.temp.name
-        self.addCleanup(lambda: setattr(agent_core, "_session_dir", self._old_dir))
+        self._old_dir = agent_sessions._session_dir
+        agent_sessions._session_dir = lambda: self.temp.name
+        self.addCleanup(lambda: setattr(agent_sessions, "_session_dir", self._old_dir))
         # 首次 PUT 到不存在的 id 时后端会新建一个随机 id 的会话，
         # 后续请求统一用响应里返回的那个 id
         self.sid = ""
@@ -431,7 +436,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(third.data["revision"], 3)
         # 合并进来的消息要回给前端：不回的话它下一次保存会把 B 又冲掉
         self.assertEqual([m["uid"] for m in third.data["added"]], ["u-b"])
-        saved = agent_core._load_session(self.sid)
+        saved = agent_sessions._load_session(self.sid)
         self.assertEqual([m["uid"] for m in saved["messages"]], ["u-a", "u-c", "u-b"])
 
     def test_same_uid_prefers_incoming(self):
@@ -439,7 +444,7 @@ class SessionTests(unittest.TestCase):
         self.save({"messages": [a]})
         edited = message("u-a", "A（改过）", ts=100)
         self.save({"messages": [edited], "base_revision": 1})
-        saved = agent_core._load_session(self.sid)
+        saved = agent_sessions._load_session(self.sid)
         self.assertEqual(saved["messages"][0]["text"], "A（改过）")
         self.assertEqual(len(saved["messages"]), 1)
 
@@ -447,7 +452,7 @@ class SessionTests(unittest.TestCase):
         self.save({"messages": [message("u-a", "A", ts=1), message("u-b", "B", ts=2)]})
         # 老前端（不带 base_revision）：保持原来的「整份覆盖」语义
         self.save({"messages": [message("u-a", "A", ts=1)]})
-        saved = agent_core._load_session(self.sid)
+        saved = agent_sessions._load_session(self.sid)
         self.assertEqual([m["uid"] for m in saved["messages"]], ["u-a"])
         self.assertTrue(os.path.isfile(os.path.join(self.temp.name, self.sid + ".json.bak")))
 
@@ -471,17 +476,17 @@ class SessionTests(unittest.TestCase):
                 ]
             }
         )
-        saved = agent_core._load_session(self.sid)
+        saved = agent_sessions._load_session(self.sid)
         entry = saved["messages"][0]
         self.assertNotIn("uid", entry)
         self.assertEqual(entry["trace"][0]["args"], {"workflow": "W"})
         self.assertEqual(saved["revision"], 1)
-        self.assertEqual(agent_core._list_sessions()[0]["revision"], 1)
+        self.assertEqual(agent_sessions._list_sessions()[0]["revision"], 1)
 
     def test_partial_update_does_not_touch_messages(self):
         self.save({"messages": [message("u-a", "A", ts=1)]})
         self.save({"name": "改名"})
-        saved = agent_core._load_session(self.sid)
+        saved = agent_sessions._load_session(self.sid)
         self.assertEqual(saved["name"], "改名")
         self.assertEqual(len(saved["messages"]), 1)
 
@@ -489,7 +494,7 @@ class SessionTests(unittest.TestCase):
         path = os.path.join(self.temp.name, "old.json")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump({"id": "old", "name": "老会话", "messages": []}, handle, ensure_ascii=False)
-        data = agent_core._load_session("old")
+        data = agent_sessions._load_session("old")
         self.assertEqual(data["revision"], 0)
 
 
