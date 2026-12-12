@@ -51,6 +51,14 @@ export const currentThinking = ref("");
 export const skills = ref([]); // [{id, name, description, mode, tools, builtin}]
 export const currentSkill = ref("canvas");
 
+// 当前会话里被服务商内容审核拒过的图（"uid#序号"），随会话一起落盘。
+//
+// 阿里云的 data_inspection_failed 是整次请求被拒：只要历史里还带着那张图，
+// 之后每一句提问都会失败（实测把整条对话卡死）。后端按它摘掉这些图，
+// 这里再存一份随会话走——后端进程重启后内存记录就没了，重新加载会话
+// 时从这份恢复，用户不至于又被同一张图卡死。
+export const imagesDenied = ref([]);
+
 // 会话写入版本：后端每次落盘 +1，前端带着自己读到的版本保存。
 // 版本对不上说明另一个标签页改过这条会话，后端会把对方独有的消息并回来，
 // 不再整份覆盖（见 routes/agent.py 的 save_session）
@@ -102,6 +110,33 @@ export function processFromTrace(trace) {
       text: "",
     }));
 }
+
+/**
+ * 落盘消息会用到的全部字段名。
+ *
+ * 存在意义：后端 routes/agent/sessions.py 是白名单式清洗——只认它列出的字段，
+ * 其余静默丢弃。往消息里加新字段却忘了同步后端，「功能没生效」时完全没有提示
+ * （detail 就这么丢过一次）。scripts/test_agent.py 会把这个清单和后端白名单比对，
+ * 少了一个就断言失败。**加字段时记得两边一起改。**
+ */
+export const MESSAGE_FIELDS = [
+  "role",
+  // 正文里代码块的折叠状态：{"段号": bool}，见 MessageItem.vue 的 isCodeOpen
+  "codeOpen",
+  "text",
+  "images",
+  "files",
+  "results",
+  "trace",
+  "model",
+  "skill",
+  "ts",
+  "uid",
+  "error",
+];
+
+/** 产物（results[]）里落盘的字段名，同上 */
+export const RESULT_FIELDS = ["label", "workflow", "refs", "texts", "detail", "textOpen"];
 
 /**
  * 把后端合并进来的「另一个标签页的消息」插回本地列表。
@@ -369,6 +404,17 @@ export function thumbUrlOf(ref, version = "") {
 }
 
 /** 落盘的 refs -> 可渲染的产物（刷新页面 / 切会话后靠它把图还原出来） */
+/** 正文折叠状态归一：布尔（单段）或布尔数组（多段，每段一项）。
+ *  脏值一律返回 null，表示「没存过」，由界面按长度算默认值——
+ *  半真半假的数组（[true, "false"]）比没有更糟，会把收起状态错位到别的段上。 */
+function foldStateOf(value) {
+  if (typeof value === "boolean") return value;
+  if (Array.isArray(value) && value.length && value.every((item) => typeof item === "boolean")) {
+    return value.slice();
+  }
+  return null;
+}
+
 export function resultsFromRefs(results) {
   return (results || []).map((res) => {
     const refs = res.refs || [];
@@ -384,6 +430,10 @@ export function resultsFromRefs(results) {
         thumbUrl: thumbUrlOf(ref),
       })),
       texts: res.texts || [],
+      detail: res.detail || null,
+      // 折叠状态原样带回；没存过就不写这个字段，让 ResultGrid 按「长文默认收起」判断
+      // 判 null 而不是真假：false（收起）是合法值，用 if(x) 会把「收起」当成没设置
+      ...(foldStateOf(res.textOpen) !== null ? { textOpen: foldStateOf(res.textOpen) } : {}),
     };
   });
 }
@@ -485,6 +535,8 @@ export async function switchSession(id, force = false) {
         uid: m.uid || nextUid(),
         // 消息时间（毫秒时间戳）：悬停气泡时显示。老数据没有就是 0，界面上不显示
         ts: Number(m.ts) || 0,
+        // 正文代码块的折叠状态，原样带回；老消息没有就交给界面按长度算默认
+        ...(m.codeOpen && Object.keys(m.codeOpen).length ? { codeOpen: { ...m.codeOpen } } : {}),
         // 助手回复当时用的模型名：切换模型后历史里仍标着原来的
         model: m.model || "",
         // 这条回复当时用的技能：脚注上「技能名 · 模型」
@@ -498,9 +550,12 @@ export async function switchSession(id, force = false) {
       if (m.files && m.files.length) msg.files = m.files;
       return msg;
     });
+    // 被审核拒过的图跟着会话恢复（后端也有一份内存记录，两边取并集）
+    imagesDenied.value = Array.isArray(data.images_denied) ? data.images_denied.slice() : [];
     messagesLoaded.value = true;
   } catch {
     messages.value = [];
+    imagesDenied.value = [];
     // 读取失败就保持 false：宁可这次不落盘，也不能覆盖掉服务端的记录
     messagesLoaded.value = false;
   }
@@ -526,6 +581,8 @@ export function newSession() {
   currentThinking.value = normalizeThinking(pick.provider, "");
   // 新会话按默认技能开，不继承上一条对话的技能
   currentSkill.value = "canvas";
+  // 新会话没有被拒过的图：那份记录属于上一条对话
+  imagesDenied.value = [];
   // 新会话本来就是空的，落盘覆盖是正常行为
   messagesLoaded.value = true;
   // 打上标记：接下来 loadSessions（关面板重开 / 刷新）不许自动选中旧会话
@@ -620,6 +677,8 @@ export async function flushMessages() {
     skill: currentSkill.value,
     // 前端读到的服务端版本：对不上 = 别的标签页也写过，后端会先合并
     base_revision: currentRevision.value,
+    // 被审核拒过的图（uid#序号）：跟着会话存，刷新 / 后端重启都还记得
+    images_denied: imagesDenied.value.slice(),
     messages: messages.value
       // 切换技能的分隔线只是界面提示，不进历史、也不发给模型
       .filter((m) => m.role !== "divider")
@@ -670,8 +729,18 @@ export async function flushMessages() {
             workflow: res.workflow || "",
             refs: res.refs || [],
             texts: res.texts || [],
+            // 实际提交的参数明细（生成时后端回传），刷新后还要能点开核对
+            ...(res.detail ? { detail: res.detail } : {}),
+            // 正文折叠状态：用户手动点过才存（单段是布尔，多段是逐段的布尔数组），
+            // 刷新后保持收起 / 展开的样子
+            // 判 null 而不是真假：false（收起）是合法值，用 if(x) 会把「收起」当成没设置
+            ...(foldStateOf(res.textOpen) !== null
+              ? { textOpen: foldStateOf(res.textOpen) }
+              : {}),
           }));
         }
+        // 正文代码块的折叠状态：用户点过箭头才存，刷新后保持收起 / 展开的样子
+        if (m.codeOpen && Object.keys(m.codeOpen).length) item.codeOpen = { ...m.codeOpen };
         // 助手回复用的模型：切换模型后历史里仍要标出当时是哪个答的
         if (m.role === "assistant" && m.model) item.model = m.model;
         // 助手回复用的技能：脚注要还原「技能名 · 模型」

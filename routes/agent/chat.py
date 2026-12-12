@@ -66,6 +66,22 @@ _NO_STREAM_USAGE = set()
 # 键是 (base_url, model)，命中后这个模型就不再带思考参数，直接走模型默认
 _NO_ENABLE_THINKING = set()
 
+# 内容审核明确拒绝过的图：会话 id -> {"uid#序号"}。
+#
+# 阿里云（DashScope）的 data_inspection_failed 是「整次请求被拒」，不是工具错误：
+# 只要历史里还带着那张图，之后**每句提问都会失败**，用户说什么都发不出去
+# （实测就是这么卡住的：一张舞者图让整条对话彻底不能用）。
+# 记住后按会话摘掉这几张图，不再每轮撞一次审核；用户在界面点「重试带图」会清掉。
+_REJECTED_IMAGES = {}
+_REJECTED_LIMIT = 256
+
+# 上游「内容审核拒绝」的识别特征：错误码 + 关键词，两个都认是防各家实现不一样
+_INSPECTION_MARKS = ("data_inspection_failed", "inappropriate content", "data inspection")
+
+# 摘掉被拦图片后推给前端的一句话：说清「发生了什么 + 后面还能正常聊」就够了，
+# 原因和补救办法在界面上另说，不塞进提示条（太长会占掉半屏）
+_SKIP_NOTICE = "图片被内容审核拦下了，本轮改为不带图继续"
+
 
 def _nested_set(body, path, value):
     """参数名支持点号嵌套：reasoning.effort -> {"reasoning": {"effort": …}}"""
@@ -160,6 +176,67 @@ _ROUNDS_DONE_PROMPT = (
     "请直接用文字汇报：已经做完了什么、哪些还没做、没做的部分建议下一步怎么做。"
     "不要假装自己又调用了工具。"
 )
+
+def _is_inspection_error(status, body):
+    """上游是不是因为「内容审核」拒绝了这次请求。
+
+    DashScope 返回 400 + {"code":"data_inspection_failed", …}；
+    其它服务商（Azure 等）用 403 + inappropriate content 之类的说法。
+    认不出来就返回 False，交给原来的通用错误分支，别把普通报错误当审核问题。
+    """
+    if status not in (400, 403):
+        return False
+    low = str(body or "").lower()
+    return any(mark in low for mark in _INSPECTION_MARKS)
+
+
+def _suspect_media(media, body):
+    """被拒的是哪张图：上游说了序号就按序号，没说就全部算可疑。
+
+    media 是这次请求真正发出去的图，按发送顺序（见 _build_messages）。
+    「Input image [0] …」里的 0 是整次请求里第几张图，不是某条消息里的第几张。
+    """
+    text = str(body or "")
+    match = re.search(r"image\s*\[\s*(\d+)\s*\]", text, re.I)
+    if match:
+        index = int(match.group(1))
+        return media[index : index + 1] if 0 <= index < len(media) else list(media)
+    return list(media)
+
+
+def _rejected_of(session_id):
+    """这个会话里已经确认被审核拒过的图片槽位"""
+    return _REJECTED_IMAGES.get(session_id, set())
+
+
+def _remember_rejected(session_id, entries):
+    """记住被拒的图，之后的请求默认不再带它们"""
+    if not session_id or not entries:
+        return
+    slots = _rejected_of(session_id) | {entry["slot"] for entry in entries if entry.get("slot")}
+    if len(_REJECTED_IMAGES) >= _REJECTED_LIMIT and session_id not in _REJECTED_IMAGES:
+        # 进程常驻：按插入顺序丢最旧的一组，别只增不减
+        for key in list(_REJECTED_IMAGES)[: len(_REJECTED_IMAGES) - _REJECTED_LIMIT + 1]:
+            _REJECTED_IMAGES.pop(key, None)
+    _REJECTED_IMAGES[session_id] = slots
+
+
+def _forget_rejected(session_id):
+    """用户点了「重试带图」：清掉记录，下一轮照常带图（可能依然被拒，那就再记一次）"""
+    _REJECTED_IMAGES.pop(session_id, None)
+
+
+def _inspection_message():
+    """给用户看的错误：只说「发生了什么 + 下一步」，一行能读完。
+
+    只在「连不带图的重发也被拒」时用（图已经一张不剩还拒，说明是文字触发的审核）。
+    普通的图片审核不再报错，而是自动摘掉图片继续并推一条 notice。
+
+    不写「不是插件出错」这类解释：用户此刻要的是怎么办，不是归责；
+    真要看细节，后端日志里有上游原话。
+    """
+    return "内容审核拦下了这次请求，换个说法或换个连接再试"
+
 
 def _reply_needs_nudge(reply, raw_messages):
     """这一轮是不是「等于没答」，而用户明显在等一个结果"""
@@ -276,18 +353,74 @@ async def agent_chat(request):
         # 传 str 会抛 AssertionError，异常被外层吞掉后流直接结束，前端一帧都收不到
         return (f"data: {json.dumps(obj, ensure_ascii=False)}" + "\n\n").encode("utf-8")
 
+    # 会话 id：被审核拒过的图按它会话记，换会话不受影响
+    session_id = str(payload.get("session") or "")[:120]
+    # 用户点了「重试带图」：清掉这个会话里「别再带」的记录
+    if payload.get("retry_images"):
+        _forget_rejected(session_id)
+    # 前端把落盘的那份「被拒图片」一起带上：后端进程重启过的话内存记录是空的，
+    # 两边取并集才能保证同一张图不会又把整条对话卡死
+    denied = payload.get("images_denied")
+    if isinstance(denied, list) and denied:
+        _remember_rejected(
+            session_id,
+            [{"slot": str(item)[:120]} for item in denied[:100] if isinstance(item, str)],
+        )
+    # 附件不再只看 images 字段：新消息里图片是 files 里的引用（会话文件不存 base64）
+    use_vision = bool(cfg.get("vision")) and any(
+        isinstance(item, dict) and (item.get("images") or item.get("files"))
+        for item in raw_messages
+    )
+    skipped = _rejected_of(session_id)
+
+    def build():
+        # 每次重建都要重新读一遍被拒记录：重试前刚刚记过一批
+        return _build_messages(
+            raw_messages, cfg, use_vision, canvas_id, skill, skip_images=_rejected_of(session_id)
+        )
+
     # prepare 之前的任何异常都直接以 JSON 错误返回，避免前端拿到空流
     try:
-        use_vision = bool(cfg.get("vision")) and any(
-            isinstance(item, dict) and isinstance(item.get("images"), list) and item["images"]
-            for item in raw_messages
-        )
-        messages = _build_messages(raw_messages, cfg, use_vision, canvas_id, skill)
+        messages, media = build()
     except Exception as exc:
         import traceback
 
         traceback.print_exc()
         return web.json_response({"error": f"组装请求失败: {exc}"}, status=500)
+    # 会话里之前被拒过的图这次都被摘掉了：结果里带一句，界面上「重试带图」才有意义
+    restored = bool(skipped) and not media
+
+    async def drop_images_and_retry(detail):
+        """带图请求被内容审核拒了：记住那几张图，把消息里带图的重建一遍。
+
+        返回 True 表示「已重建，重发一次」；False 表示这个请求到此为止——
+        要么图已经摘光（再重发也只是同样的失败），要么这是第二次撞审核。
+        两种情况都已写好错误帧，调用方只管收尾。
+        """
+        nonlocal messages, media, inspection_retries
+        if not media or inspection_retries >= 1:
+            # 图一张不剩还拒：是文字触发的审核，重发没有意义
+            await resp.write(sse({"error": _inspection_message()}))
+            return False
+        suspects = _suspect_media(media, detail)
+        inspection_retries += 1
+        _remember_rejected(session_id, suspects)
+        print(
+            "[Infinite-Canvas] 上游内容审核拒绝了带图请求，"
+            f"改为不带图重发：{str(detail)[:160]}",
+            flush=True,
+        )
+        # imagesDenied 让前端也记进会话：后端进程重启后内存记录会丢，会话这份能补回来
+        await resp.write(
+            sse(
+                {
+                    "imagesDenied": [entry["slot"] for entry in suspects if entry.get("slot")],
+                    "notice": _SKIP_NOTICE,
+                }
+            )
+        )
+        messages, media = build()
+        return True
 
     # 同一张画布只允许一个回合：两个标签页同时对话时，后开始的会覆盖前一个的
     # prompt_id，用户点「中断」可能停错任务、或者停不掉。这里在 prepare 之前
@@ -317,6 +450,8 @@ async def agent_chat(request):
 
     # 本次请求专用的思考缓冲（不能共享，否则并发对话会串内容）
     think_buf = {"on": False, "text": ""}
+    # 本次请求因审核摘图重发的次数：只给一次机会，别和上游来回拉锯
+    inspection_retries = 0
     # 本次请求自己注册的等待键：断连时只清这些，
     # 不能 clear() 全局——另一个标签页可能正等着它自己的确认卡
     mine = set()
@@ -332,6 +467,9 @@ async def agent_chat(request):
             rounds = max(1, min(int(cfg.get("tool_rounds") or _agent_tools.MAX_TOOL_ROUNDS), 50))
             # view_asset 每轮对话最多看 4 张：图片进上下文很贵，而且之后每轮都要重发
             viewed_total = 0
+            # 被审核拒过的图片文件名：view_asset 再被叫去看它，直接说看不了，
+            # 别把同一张图又塞回上下文、让整轮请求再撞一次审核
+            blocked_names = {entry["name"] for entry in media if entry.get("name")}
             # 是否已经用过「只回寒暄」的兜底重试
             nudged = False
             # 本轮已经推给用户看过的文本：show_asset 再贴同一份就跳过，
@@ -412,11 +550,28 @@ async def agent_chat(request):
                         ):
                             _NO_ENABLE_THINKING.add((base_url, model))
                             continue
+                        # 内容审核拒绝：这是整次请求级的失败，工具层拦不住。
+                        # 把被拒的图记进会话，并立刻用「不带图」的版本重发一次——
+                        # 否则用户说什么都会被同一张图卡住（见 _REJECTED_IMAGES）
+                        if _is_inspection_error(upstream.status, detail):
+                            # 返回 None = 已推过错误帧，这一轮到此为止；
+                            # 否则用不带图的消息重建后再发一次
+                            if await drop_images_and_retry(detail):
+                                continue
+                            await resp.write_eof()
+                            return resp
                         await resp.write(sse({"error": f"上游服务返回 400: {detail}"}))
                         await resp.write_eof()
                         return resp
                     if upstream.status != 200:
                         err_body = (await upstream.text())[:300]
+                        # 有的服务审核不过时回 403 / 422：同样按「被拒图片」处理，
+                        # 别让整条对话停在一个永远过不去的请求上
+                        if _is_inspection_error(upstream.status, err_body):
+                            if await drop_images_and_retry(err_body):
+                                continue
+                            await resp.write_eof()
+                            return resp
                         # 正常对话不打日志（一次问答能刷好几行），只在出错时留一条线索
                         print(
                             f"[Infinite-Canvas] 上游返回 {upstream.status}: {err_body[:200]}",
@@ -477,6 +632,19 @@ async def agent_chat(request):
                 # 模型不再调工具：回答完毕，结束循环
                 if finish_reason != "tool_calls" or not tool_calls:
                     reply_text = "".join(round_text).strip()
+                    # 这个会话的图片正被「审核挡过」的记录摘掉：告诉前端，
+                    # 结果旁才能出一个「重试带图」（用户确认换了图 / 换了模型时用）
+                    if restored:
+                        # 只报条目不报 base64：前端要的是「有几张被挡了」
+                        await resp.write(
+                            sse(
+                                {
+                                    "imagesSkipped": len(_rejected_of(session_id)),
+                                    "notice": "这个会话里被审核挡下的图这次没有发出去，文字提问照常",
+                                }
+                            )
+                        )
+                        break
                     # 收尾轮本来就没挂工具，再 nudge 让它「直接调工具」只会更糟
                     if final_round:
                         break
@@ -691,6 +859,12 @@ async def agent_chat(request):
                                             "workflow": payload["workflow"],
                                             "images": payload["images"],
                                             "texts": payload["texts"],
+                                            # 实际提交的参数明细：前端落盘后用户可点开核对
+                                            **(
+                                                {"detail": payload["detail"]}
+                                                if payload.get("detail")
+                                                else {}
+                                            ),
                                         }
                                     }
                                 )
@@ -726,6 +900,11 @@ async def agent_chat(request):
                                             "error": error_text,
                                             # 用户主动中断：前端显示「已中断」，不标红
                                             "cancelled": bool(payload.get("cancelled")),
+                                            **(
+                                                {"detail": payload["detail"]}
+                                                if payload.get("detail")
+                                                else {}
+                                            ),
                                         }
                                     }
                                 )
@@ -766,6 +945,12 @@ async def agent_chat(request):
                             ok, payload = False, {
                                 "error": "本轮已经看过 4 张图，先基于已经看到的内容回答"
                             }
+                        elif str(args.get("filename") or "") in blocked_names:
+                            ok, payload = False, {
+                                "error": "这张图之前被服务商的内容审核拒绝过，看不了。"
+                                "别再用它；需要它做什么就直接用用户给的文字说明，"
+                                "并告诉用户换一张图才能看到内容。"
+                            }
                         else:
                             # 解码 / 缩放是纯 CPU 活，扔线程里跑，别卡住 SSE 和别的请求
                             ok, payload = await asyncio.to_thread(
@@ -784,6 +969,8 @@ async def agent_chat(request):
                             }
                         elif ok:
                             viewed_total += 1
+                            # 记进本轮的聚合消息，post_tool 的消息格式是
+                            # [{filename, width, height, dataUrl}]
                             round_views.append(payload)
                             detail = f"{payload['filename']}（{payload['width']}×{payload['height']}）"
                             result = {

@@ -84,6 +84,28 @@
         <div v-if="part.kind === 'code'" class="ap-code">
           <div class="ap-code-head">
             <span class="ap-code-lang">{{ part.lang || "text" }}</span>
+            <!-- 折叠开关：AI 常在正文里整段贴提示词，几千字铺开会把对话顶穿。
+                 放在语言标签**右边**、和标题贴着（和产物卡片「反推 ⌄」一致）；
+                 状态存在 msg.codeOpen[段号] 里跟着消息落盘 -->
+            <button
+              class="ap-code-fold"
+              type="button"
+              :class="{ 'is-open': isCodeOpen(msg, pi) }"
+              :title="isCodeOpen(msg, pi) ? '收起这段' : '展开这段'"
+              :aria-expanded="isCodeOpen(msg, pi) ? 'true' : 'false'"
+              @click="toggleCode(msg, pi)"
+            >
+              <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+                <path
+                  d="M6 9l6 6 6-6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
             <button
               class="ap-code-copy"
               type="button"
@@ -112,7 +134,7 @@
               </svg>
             </button>
           </div>
-          <pre class="ap-code-body">{{ part.text }}</pre>
+          <pre class="ap-code-body" :class="{ 'is-collapsed': !isCodeOpen(msg, pi) }">{{ part.text }}</pre>
         </div>
         <span v-else class="ap-plain" v-text="part.text" />
       </template>
@@ -159,6 +181,20 @@
     </button>
   </div>
   <ResultGrid :msg="msg" />
+  <!-- 服务端提示：图片被内容审核拦下这类「不影响继续对话」的说明。
+       不标红、不放进正文气泡，免得像是模型说的话 -->
+  <div v-if="msg.notices && msg.notices.length" class="ap-notice-list">
+    <p v-for="(note, j) in msg.notices" :key="j" class="ap-notice">{{ note }}</p>
+    <button
+      v-if="msg.imagesSkipped"
+      class="ap-notice-act"
+      type="button"
+      title="清掉「这张图被拒过」的记录，把这张图重新带上发一次"
+      @click="$emit('retry-images')"
+    >
+      重试带图
+    </button>
+  </div>
   <!-- 这条回复是哪个技能、哪个模型答的：切换后历史里仍标着当时那个。
        时间跟在后面，悬停整条消息时才露出来 -->
   <div
@@ -175,7 +211,7 @@
 
 <script setup>
 import { toast } from "../../../shared/useToast.js";
-import { skillNameOf, viewUrlOf } from "../useAgent.js";
+import { flushMessages, skillNameOf, viewUrlOf } from "../useAgent.js";
 import {
   copyText,
   displayText,
@@ -199,7 +235,8 @@ defineProps({
 });
 
 // 子块高度变了（展开轨迹、执行完工具）由父组件决定要不要重新贴底
-const emit = defineEmits(["scroll"]);
+// retry-images：用户点了提示条上的「重试带图」，由面板把上一条提问重发一次
+const emit = defineEmits(["scroll", "retry-images"]);
 
 // 用户发的图片地址：新消息只存文件引用（files 里的 filename / subfolder / type），
 // 这里拼成 /view 地址；老消息存的是 data URL，原样用。
@@ -213,6 +250,32 @@ function attachedImages(msg) {
   // 有文件引用的（新消息、以及落了盘的老消息）一律走 /view 地址；
   // data URL 只兜上传失败、没有引用的图
   return list.length ? list : msg.images || [];
+}
+
+// ---------------------------------------------------------------- 正文代码块折叠
+// AI 经常在正文里整段贴提示词（``` 围栏 → 代码块），几千字铺满对话。
+// 状态记在 msg.codeOpen 里，键是代码块在正文里的段号 pi（=== 与 :key 一致），
+// 不要用「块里的数组下标」——正文重新渲染时两者顺序可能对不上。
+//
+// **不按长度自动收起，只认用户点过没有**：
+// 这些块是 AI 正在写的正文，用户要边写边看。按长度判会在流式途中某一帧
+// 突然把正读的内容抽走；等流式结束再判，又等于「刚看完就被收起来」。
+// 既然两种情况都别扭，就干脆不自动判——箭头在标题旁，要看全就点开。
+// 收起时露几行由 CSS 的 max-height 决定（见 .ap-code-body.is-collapsed）。
+function isCodeOpen(msg, pi) {
+  const stored = msg.codeOpen && msg.codeOpen[pi];
+  // 没点过 = 展开；点过就按存下来的值
+  return typeof stored === "boolean" ? stored : true;
+}
+
+/** 点一下：只翻这一块，其余块不动。数组按段号存，缺的位交给 isCodeOpen 算默认。
+ *  改完立刻落盘：消息平时只在发消息 / 切会话时保存，不主动存的话
+ *  「点完箭头就刷新」会把这次点击丢掉（用户实测踩到过） */
+function toggleCode(msg, pi) {
+  const next = { ...(msg.codeOpen || {}) };
+  next[pi] = !isCodeOpen(msg, pi);
+  msg.codeOpen = next;
+  flushMessages();
 }
 
 async function copyCode(text) {
@@ -312,12 +375,43 @@ async function copyMsgText(msg) {
 }
 
 .ap-code-lang {
+  /* 不参与伸缩：否则语言名一长就把右边的折叠箭头推离标签，
+     看着像两个不相干的东西 */
+  flex: none;
   min-width: 0;
+  /* 再长也不超过标题栏的六成，超出省略号；箭头永远紧跟标签 */
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-transform: lowercase;
   letter-spacing: 0.02em;
+}
+
+/* 折叠开关：和产物卡片里那个小箭头同一套视觉 */
+.ap-code-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  /* 紧跟语言标签：head 的 gap 是 8px，这里往左收 4px，看起来才是「标签 + 箭头」一组 */
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.12s;
+}
+
+.ap-code-fold.is-open {
+  transform: rotate(180deg);
+}
+
+.ap-code-fold:hover {
+  color: var(--c-text);
 }
 
 .ap-code-copy {
@@ -353,6 +447,16 @@ async function copyMsgText(msg) {
   /* 长提示词（几千字）不把整段对话顶出屏幕，框内滚动，复制走按钮 */
   max-height: 420px;
   overflow: auto;
+}
+
+/* 收起：只露前几行，底部渐隐。行高 1.65 × 11.5px ≈ 19px，
+   8 行 ≈ 152px，再加 10px 上下内边距里的 10 → 160px，
+   取 168 让第 8 行完整露出来，额外的 8px 是给「还有内容」的暗示留白 */
+.ap-code-body.is-collapsed {
+  max-height: 168px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 76%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 76%, transparent 100%);
 }
 
 /* 用户消息：中性灰底，不套主题色——黄色底上正文发灰、附件卡片和底色糊成一片，
@@ -585,5 +689,42 @@ async function copyMsgText(msg) {
   flex: 1;
   height: 1px;
   background: var(--c-line);
+}
+
+/* 服务端提示（图片被审核拦下等）：和正文气泡区分开，居中一条细线文字 */
+.ap-notice-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 2px 0 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--c-accent);
+  border-radius: 6px;
+  background: var(--c-surface-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--c-muted);
+}
+
+.ap-notice {
+  margin: 0;
+  flex: 1 1 100%;
+}
+
+.ap-notice-act {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ap-notice-act:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
 }
 </style>

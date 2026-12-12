@@ -221,41 +221,101 @@ def _attach_snapshot(messages, canvas_ctx):
     messages.append({"role": "user", "content": block})
 
 
-def _vision_urls_from_files(item):
-    """把用户消息里「已落盘的图片附件」读回来变成 data URL。
+def _image_paths_of(item):
+    """一条消息里的全部图片：已落盘的附件引用 + 只有 data URL 的老消息。
 
-    前端只传文件名（图已经传进 input 目录），对话和会话文件里都不带 base64；
-    模型要看图时由这里按引用读盘，并压成 768 长边——原图直接顶爆上下文。
+    返回 [(dataUrl, 文件名)]。文件名用来给模型指认「这是哪张图」——
+    用户说「用第二张图去跑」时，模型要靠它把文件名传给 generate。
     """
+    found = []
     files = item.get("files")
-    if not isinstance(files, list):
-        return []
-    from ..core.paths import _dir_for_type
+    if isinstance(files, list):
+        from ..core.paths import _dir_for_type
 
-    urls = []
-    for f in files[:4]:
-        if not isinstance(f, dict) or f.get("kind") != "image":
+        for f in files[:4]:
+            if not isinstance(f, dict) or f.get("kind") != "image":
+                continue
+            ref = f.get("ref") if isinstance(f.get("ref"), dict) else {}
+            filename = str(ref.get("filename") or "")
+            if not filename:
+                continue
+            path = os.path.join(
+                _dir_for_type(str(ref.get("type") or "input")),
+                str(ref.get("subfolder") or ""),
+                filename,
+            )
+            try:
+                url, _, _ = _agent_tools._thumb_data_url(path)
+            except Exception:
+                # 文件被删 / 不是有效图片：跳过，别让整轮对话挂掉
+                continue
+            found.append((url, filename))
+    # 上传失败、只剩 data URL 的老消息
+    images = item.get("images") if isinstance(item.get("images"), list) else []
+    for index, url in enumerate(images[:4]):
+        if not isinstance(url, str) or "," not in url:
             continue
-        ref = f.get("ref") if isinstance(f.get("ref"), dict) else {}
-        filename = str(ref.get("filename") or "")
-        if not filename:
-            continue
-        path = os.path.join(
-            _dir_for_type(str(ref.get("type") or "input")),
-            str(ref.get("subfolder") or ""),
-            filename,
-        )
-        try:
-            url, _, _ = _agent_tools._thumb_data_url(path)
-        except Exception:
-            # 文件被删 / 不是有效图片：跳过，别让整轮对话挂掉
-            continue
-        urls.append(url)
-    return urls
+        mime = url[5:].split(";", 1)[0].lower() if url.startswith("data:") else ""
+        if mime in _IMAGE_MIME:
+            found.append((url, f"附图{index + 1}"))
+    return found
 
 
-def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
-    """把前端消息列表转成上游格式，并按轮数 / token 预算装填"""
+def _strip_images(item):
+    """把一条消息里的图片摘干净，只留文字。
+
+    用途有两个：带图请求被上游内容审核拒了以后重发不带图的那一轮；
+    以及「已拒图片」按会话记住后，之后的请求默认不再带它。
+    """
+    clean = {key: value for key, value in item.items() if key not in ("files", "images")}
+    files = [
+        f
+        for f in (item.get("files") or [])
+        if isinstance(f, dict) and f.get("kind") != "image"
+    ]
+    if files:
+        clean["files"] = files
+    return clean
+
+
+# 被审核拒过的图按「会话 id + 消息 uid + 序号」记在缓存里，进程重启会丢。
+# 所以请求里还带了一个 images_denied 字段（前端存在会话里），两边取并集——
+# 缓存丢了用户也不至于又被同一张图卡死
+def message_uid(item):
+    """消息的稳定标识：前端每条消息都有 uid，老会话没有就什么都不认"""
+    return str(item.get("uid") or "") if isinstance(item, dict) else ""
+
+
+def image_slot(item, index):
+    """会话里「某条消息的第几张图」的键。审核是逐张判的，
+    用户换了图、或同一条消息里另一张没问题，都要能分开记"""
+    return f"{message_uid(item)}#{int(index)}"
+
+
+def _with_names(text, files, urls):
+    """给模型讲清楚每张图对应哪个文件。
+
+    附件顺序和占位符顺序一致，所以按序编号即可；这条说明对工具调用很关键——
+    用户说「用第二张图去跑」，模型得知道第二张叫什么名字才能传给 generate。
+    纯文字消息不带，免得每轮都多一段废话。
+    """
+    names = [name for name in files if name]
+    if urls and not names:
+        names = [f"附图{index + 1}" for index in range(len(urls))]
+    if not names:
+        return text
+    listed = "、".join(f"{index + 1}. {name}" for index, name in enumerate(names))
+    note = f"（本条消息的附图按顺序是：{listed}）"
+    return f"{text}\n\n{note}" if text else note
+
+
+def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None, skip_images=None):
+    """把前端消息列表转成上游格式，并按轮数 / token 预算装填。
+
+    返回 (messages, media)：media 是这次真正作为图片发出去的内容，
+    [{"slot": 槽位, "name": 文件名, "dataUrl": ...}, …] 按发送顺序。
+    上游因为图片拒绝了请求时，agent_chat 拿它反查是哪几张图。
+    """
     # system 必须逐字不变：它是前缀缓存的第一段，任何变动都会让缓存失效。
     # 画布快照这种每轮都变的内容一律不进 system，见 _attach_snapshot。
     # 技能指令是会话级设置，切换技能才会变，可以放在这里
@@ -265,32 +325,40 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
     canvas_ctx = _canvas_context(canvas_id)
     messages = [{"role": "system", "content": system}]
     turns = int(cfg.get("context_turns", 10))
+    # 上游明确拒绝过的图（按会话记）：不整条消息丢，只把图摘掉留文字——
+    # 一条「看看这张图」的提问被整条删掉，模型会以为用户什么都没说
+    skip_images = skip_images or set()
     history = []
+    media = []
     for item in raw_messages[-turns * 2:]:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role", "user"))
         if role not in ("user", "assistant"):
             role = "user"
+        # 先按 uid 前缀粗筛一次，命中了才把这条消息的图整个摘掉，
+        # 免得下面逐张判断时又去读盘压图
+        uid = message_uid(item)
+        if uid and any(slot.startswith(uid + "#") for slot in skip_images):
+            item = _strip_images(item)
         # 前端发的字段是 content（兼容 text），两处都认
         text = str(item.get("content") or item.get("text") or "")[:20000]
         # 上一轮的工具轨迹：附在助手消息末尾，模型下一轮才知道自己做过什么
         if role == "assistant":
             text = text[:20000] + _trace_note(item)
-        images = item.get("images") if isinstance(item.get("images"), list) else []
         # 图片附件：只在启用视觉模型时带上，且只带用户消息里的
         vision_images = []
+        files = []
         if use_vision and role == "user":
-            for url in images[:4]:
-                if not isinstance(url, str) or "," not in url:
+            for index, (url, name) in enumerate(_image_paths_of(item)):
+                # 已经记进 _rejected_images 的跳过：用户让「别带图了」之后，
+                # 同一张图不该每轮再去撞一次审核
+                if image_slot(item, index) in skip_images:
                     continue
-                mime = url[5:].split(";", 1)[0].lower() if url.startswith("data:") else ""
-                if mime in _IMAGE_MIME:
-                    vision_images.append(url)
-            # 新消息不带 base64（只有文件引用）：按引用读盘补上；
-            # 老消息里存的是 data URL，走上面的分支，不会重复
-            if not images:
-                vision_images.extend(_vision_urls_from_files(item))
+                vision_images.append(url)
+                files.append(name)
+                media.append({"slot": image_slot(item, index), "name": name, "dataUrl": url})
+        text = _with_names(text, files, vision_images)
         if not text and not vision_images:
             continue
         if vision_images:
@@ -322,4 +390,13 @@ def _build_messages(raw_messages, cfg, use_vision, canvas_id=None, skill=None):
         kept.append(item)
     messages.extend(reversed(kept))
     _attach_snapshot(messages, canvas_ctx)
-    return messages
+    # 预算裁剪是从最旧的消息往前砍的，所以真正发出去的一定是 media 的尾部；
+    # 只报这一部分，调用方拿它反查「被拒的是哪几张图」才不会指错
+    image_count = sum(
+        1
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+        if part.get("type") == "image_url"
+    )
+    return messages, media[len(media) - image_count:]

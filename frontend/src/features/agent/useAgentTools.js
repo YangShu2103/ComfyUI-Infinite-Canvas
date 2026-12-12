@@ -312,9 +312,28 @@ async function executeTool(name, args) {
   }
 }
 
+// 明细的 params 是数组（[{node, key, value, ...}]），画布节点要的是
+// {节点id: {字段: 值}}。这里转成画布格式，并把媒体字段排除掉——
+// 媒体由素材堆栈接管，写进 params 反而会和节点上的素材打架
+function paramsFromDetail(detail) {
+  const rows = detail && Array.isArray(detail.params) ? detail.params : [];
+  const out = {};
+  for (const row of rows) {
+    if (!row || !row.node || !row.key) continue;
+    if (row.type === "image_list" || row.type === "image" || row.type === "video") continue;
+    if (row.type === "audio") continue;
+    out[row.node] = out[row.node] || {};
+    out[row.node][row.key] = row.value;
+  }
+  return out;
+}
+
 // 把这次生成的产物摆到画布上：新开一个节点，素材直接用现成的 /view 引用。
 // 返回是否真的加上了：调用方据此给用户一句提示，
-// 不然取不到素材时按钮点下去毫无反应
+// 不然取不到素材时按钮点下去毫无反应。
+//
+// 能还原的尽量还原：绑上当时用的工作流、把实际提交的参数写进节点，
+// 这样节点面板里看到的就是这次对话里跑的配置，点「运行」就能复现。
 function addResultToCanvas(res) {
   const items = graph.itemsFromRefs?.(res.refs || []);
   if (!items || !items.length) return false;
@@ -325,6 +344,17 @@ function addResultToCanvas(res) {
   const id = graph.addNode(slot);
   if (!id) return false;
   graph.appendItems?.(id, items);
+
+  const node = graph.findNode?.(id);
+  if (node) {
+    // 1. 绑定当时用的工作流：不绑的话节点挂的是列表第一个工作流，
+    //    参数名对不上，面板会显示成一堆不相干的字段
+    if (res.workflow) node.data.workflow = res.workflow;
+    // 2. 参数：提示词 / 比例 / 种子 / 开关都还原成当时提交的值
+    const params = paramsFromDetail(res.detail);
+    if (Object.keys(params).length) graph.writeParams?.(id, params);
+  }
+
   // 节点标题用工作流名（取素材时是「素材」），方便一眼看出这批文件是哪来的
   const title = res.label || res.workflow;
   if (title) graph.renameNode?.(id, title);

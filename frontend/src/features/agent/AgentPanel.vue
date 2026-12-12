@@ -101,6 +101,7 @@
           :msg="msg"
           :index="i"
           @scroll="onMessageGrew"
+          @retry-images="retryWithImages"
         />
       </div>
 
@@ -147,6 +148,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   currentId,
+  imagesDenied,
   messages,
   streaming,
   draft,
@@ -376,7 +378,8 @@ function upsertStep(reply, payload) {
   return step;
 }
 
-async function send() {
+// retry 只在用户点「重试带图」时传 true：其余时候发出去的都是「别再带被拒图片」的版本
+async function send(retry = false) {
   const text = draft.value.trim();
   // 图片正在落盘 / 视频音频正在上传时先别发：否则附件会被静默丢掉，模型只看到一句话
   if (pendingFiles.value.some((f) => f.pending)) return;
@@ -390,6 +393,8 @@ async function send() {
         : !!f.ref && !f.error
   );
   if ((!text && !attachments.length) || streaming.value) return;
+  // 只在真正发出请求时才带这个标记：被拦在发送前的调用不能清掉「别再带」的记录
+  const retryImages = retry === true;
   // 发问前先强制上报一次画布：不等 2 秒防抖，避免后端拿着旧快照回答
   // 「画布是空的」这类和眼前不一致的话
   try {
@@ -452,6 +457,15 @@ async function send() {
       {
         // 画布 id：后端按画布取快照、按画布隔离挂起的工具
         canvas: graph.canvasIdOf?.() || "",
+        // 会话 id：后端按它会话记住「哪张图被审核拒过」，换会话互不影响
+        session: currentId.value,
+        // 会话里被审核拒过的图（uid#序号）：进程重启后内存记录会丢，
+        // 存在会话里这份不会丢，两边取并集。这个是 ref，取值必须写 .value
+        images_denied: imagesDenied.value.slice(),
+        // 用户点了「重试带图」：让后端清掉「别再带」的记录
+        retry_images: retryImages,
+        // 注意：图片是按 uid 上传的，刷新后老消息的图片文件名不变，
+        // 所以「哪张图被拒」用 uid + 序号定位就够了
         // 对话框下方选的连接 / 模型：会话绑定，切换后立刻对后续消息生效
         provider: currentProvider.value,
         model: currentModel.value,
@@ -463,7 +477,7 @@ async function send() {
           // 切换技能的分隔线只是界面提示，不发给模型
           .filter((m) => m.role !== "divider")
           .filter((m) => !m.error && (m.text || (m.images && m.images.length) || (m.files && m.files.length)))
-          .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images })),
+          .map((m) => ({ role: m.role, content: withFileNote(m), images: m.images, uid: m.uid })),
       },
       controller.signal
     );
@@ -574,6 +588,22 @@ async function send() {
             reply.results.push(makeResult(obj.result));
             followStream();
           }
+          // 服务端提示：比如图片被内容审核拦下、这一轮改为不带图继续。
+          // 不标红——对话还能正常进行，只是把发生了什么说清楚
+          if (obj.notice) {
+            reply.notices = reply.notices || [];
+            reply.notices.push(obj.notice);
+            followStream();
+          }
+          // 有图被内容审核拦下：记住是哪几张（uid#序号），不要每轮都去撞审核
+          if (Array.isArray(obj.imagesDenied) && obj.imagesDenied.length) {
+            reply.deniedSlots = [...(reply.deniedSlots || []), ...obj.imagesDenied];
+          }
+          // 会话里之前被拦下的图这次没带（后端摘掉了）：挂出「重试带图」
+          if (obj.imagesSkipped) {
+            reply.imagesSkipped = true;
+            followStream();
+          }
           // 生成失败（工作流报错、超时、没有产物）/ 找不到素材 / 用户中断
           if (obj.tool_fail) {
             reply.generating = null;
@@ -612,9 +642,29 @@ async function send() {
     setStreamController(null);
     // 流式结束后解析操作指令块
     parseOps(reply);
+    // 这一轮有图被拦下：把后端报的那几张记进会话（随会话落盘），
+    // 后端进程重启后重新加载会话，仍然知道哪些图要摘掉
+    if (reply.deniedSlots && reply.deniedSlots.length) rememberDeniedImages(reply.deniedSlots);
     // 回复落盘（含图片消息），会话列表同步更新
     flushMessages();
   }
+}
+
+// 后端报上来的「被拒图片」（uid#序号）追加进会话级记录，随会话落盘。
+// 具体是哪一张由后端按上游报的序号判定，前端只管存——
+// 错记一两张的代价是「重试带图」才恢复；漏记的代价是整条对话继续发不出去。
+function rememberDeniedImages(slots) {
+  const merged = new Set(imagesDenied.value);
+  for (const slot of slots) if (slot) merged.add(String(slot));
+  imagesDenied.value = [...merged];
+}
+
+// 结果区的「重试带图」：清掉记录后把上一条提问重发一次（不新增用户气泡）
+function retryWithImages() {
+  if (streaming.value) return;
+  imagesDenied.value = [];
+  flushMessages();
+  send(true);
 }
 
 function handleToolCall(reply, tc) {
@@ -676,6 +726,8 @@ function makeResult(payload) {
       thumbUrl: thumbUrlOf(item, version),
     })),
     texts: (payload.texts || []).filter((text) => typeof text === "string"),
+    // 实际提交的参数明细：落盘后点「明细」就能核对提示词 / 种子 / 比例
+    detail: payload.detail || null,
   };
 }
 

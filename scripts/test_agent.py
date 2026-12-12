@@ -18,6 +18,7 @@ import asyncio
 import importlib
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -353,7 +354,8 @@ class PromptTests(unittest.TestCase):
             },
             {"role": "user", "text": "再改一下", "ts": 3},
         ]
-        messages = route_messages._build_messages(raw, cfg, False, None, {"mode": "addon"})
+        # 返回 (messages, media)：media 是这次真正发出去的图，审核拦截时靠它定位
+        messages, media = route_messages._build_messages(raw, cfg, False, None, {"mode": "addon"})
         self.assertEqual(messages[0]["role"], "system")
         self.assertIn("画布是什么", messages[0]["content"])
         assistant = [m for m in messages if m["role"] == "assistant"][0]
@@ -361,7 +363,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("generate(workflow=W)", assistant["content"])
 
     def test_build_messages_chat_mode_drops_canvas_prompt(self):
-        messages = route_messages._build_messages(
+        messages, _media = route_messages._build_messages(
             [{"role": "user", "text": "你好"}], {"context_turns": 5, "context_tokens": 128}, False, None, {"mode": "chat"}
         )
         self.assertIn("你是 ComfyUI 无限画布内置的 AI 助手", messages[0]["content"])
@@ -419,6 +421,24 @@ class SessionTests(unittest.TestCase):
         if isinstance(created, dict) and created.get("id"):
             self.sid = created["id"]
         return response
+
+    def test_code_open_survives_save_and_reload(self):
+        """正文代码块的折叠状态要真的经过落盘往返——这是用户最在意的：
+        刷新页面后，收起来的那几段大段提示词应该还是收起的"""
+        msg = message("u-1", "看这段 ```text\nabc\n```", role="assistant")
+        msg["codeOpen"] = {"0": False, "2": True}
+        self.save({"messages": [msg]})
+        session = run(agent_routes.get_session(FakeRequest(None, {"session_id": self.sid})))
+        saved = session.data["messages"][0]
+        self.assertEqual(saved["codeOpen"], {"0": False, "2": True})
+
+    def test_code_open_rejects_bad_keys(self):
+        """段号必须是 0 起的整数、值必须是布尔：错位比没有更糟"""
+        msg = message("u-2", "x", role="assistant")
+        msg["codeOpen"] = {"0": False, "abc": True, "-1": False, "1": "false"}
+        self.save({"messages": [msg]})
+        session = run(agent_routes.get_session(FakeRequest(None, {"session_id": self.sid})))
+        self.assertEqual(session.data["messages"][0]["codeOpen"], {"0": False})
 
     def test_revision_merge_keeps_other_tab_messages(self):
         a = message("u-a", "A", ts=100)
@@ -496,6 +516,191 @@ class SessionTests(unittest.TestCase):
             json.dump({"id": "old", "name": "老会话", "messages": []}, handle, ensure_ascii=False)
         data = agent_sessions._load_session("old")
         self.assertEqual(data["revision"], 0)
+
+
+# ---------------------------------------------------------------- 前后端字段契约
+class FieldContractTests(unittest.TestCase):
+    """前端落盘的字段必须被后端白名单接住。
+
+    后端 routes/agent/sessions.py 是白名单式清洗：没列进去的字段静默丢弃。
+    往消息里加一个字段、忘了同步后端，表现是「功能刷新后没生效」，界面上
+    一点异常都看不出来（detail 就这么丢过一次）。这里拿前端声明的清单
+    和真实现做比对，漏一个就红。
+    """
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    AGENT_JS = os.path.join(ROOT, "frontend", "src", "features", "agent", "useAgent.js")
+
+    @classmethod
+    def frontend_list(cls, name):
+        """从前端源码里取 export const NAME = [ 'a', 'b' ]; 的字面量"""
+        with open(cls.AGENT_JS, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        match = re.search(
+            rf"export const {name}\s*=\s*\[(.*?)\];", source, re.S
+        )
+        if not match:
+            raise AssertionError(f"前端找不到 {name}：契约清单被删或改名了")
+        # 先剥掉注释（说明里会提到字段名，比如 // {"段号": bool}），
+        # 再取所有字符串字面量：多行、单行两种写法都要认
+        body = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", match.group(1))
+        return set(re.findall(r'"([^"]+)"', body))
+
+    def test_message_fields_are_persisted(self):
+        sent = self.frontend_list("MESSAGE_FIELDS")
+        persisted = set(route_sessions.MESSAGE_FIELDS)
+        self.assertTrue(sent, "前端 MESSAGE_FIELDS 是空的")
+        self.assertEqual(
+            sent - persisted,
+            set(),
+            f"前端会发但后端不落盘的字段：{sorted(sent - persisted)}"
+            "（去 routes/agent/sessions.py 的 MESSAGE_FIELDS 补上）",
+        )
+
+    def test_result_fields_are_persisted(self):
+        sent = self.frontend_list("RESULT_FIELDS")
+        persisted = set(route_sessions.RESULT_FIELDS)
+        self.assertTrue(sent, "前端 RESULT_FIELDS 是空的")
+        self.assertEqual(
+            sent - persisted,
+            set(),
+            f"产物字段后端不落盘：{sorted(sent - persisted)}"
+            "（去 _clean_results 里补上，detail 当初就是漏在这里）",
+        )
+
+    def test_clean_results_keeps_declared_fields(self):
+        """声明的字段真的能穿过清洗函数——比只比清单更接近真实行为"""
+        detail = {"params": [{"node": "1", "key": "k", "value": "v"}], "ignored": []}
+        cleaned = route_sessions._clean_results(
+            [
+                {
+                    "label": "l",
+                    "workflow": "w",
+                    "refs": [{"filename": "a.png"}],
+                    "texts": [],
+                    "detail": detail,
+                    "textOpen": False,
+                }
+            ]
+        )
+        self.assertEqual(len(cleaned), 1)
+        for field in route_sessions.RESULT_FIELDS:
+            self.assertIn(field, cleaned[0], f"字段 {field} 在清洗后丢了")
+        self.assertEqual(cleaned[0]["detail"]["params"][0]["key"], "k")
+        # 正文折叠状态要原样存下来：刷新后得保持用户上次收起的那个样子
+        self.assertIs(cleaned[0]["textOpen"], False)
+
+    def test_text_open_only_when_set(self):
+        """没点过折叠就不写这个字段：由前端按「长文默认收起」算默认值，
+        脏值（字符串 "false" 之类）也不能落盘，否则前端 typeof 判断会以为用户点过"""
+        rows = route_sessions._clean_results(
+            [
+                {"label": "a", "texts": ["x"]},
+                {"label": "b", "texts": ["x"], "textOpen": "false"},
+                {"label": "c", "texts": ["x", "y"], "textOpen": [True, "false"]},
+            ]
+        )
+        self.assertNotIn("textOpen", rows[0])
+        self.assertNotIn("textOpen", rows[1])
+        self.assertNotIn("textOpen", rows[2])
+
+    def test_multi_text_open_per_segment(self):
+        """多段产物逐段记：中英各一段时，用户只想收英文，中文那段得保持展开。
+        数组长度和 texts 对齐，缺的位按展开补齐"""
+        rows = route_sessions._clean_results(
+            [
+                {"label": "m", "texts": ["中文", "english"], "textOpen": [True, False]},
+                {"label": "n", "texts": ["一", "二", "三"], "textOpen": [False]},
+                # 收起的组（长文不带 textOpen）不该白得一个数组
+                {"label": "o", "texts": ["一"], "textOpen": [False, True]},
+            ]
+        )
+        self.assertEqual(rows[0]["textOpen"], [True, False])
+        # 只存了第一段：其余按「展开」补
+        self.assertEqual(rows[1]["textOpen"], [False, True, True])
+        # 单段文本不接受数组形式（否则前端按布尔取值会读到整个数组）
+        self.assertNotIn("textOpen", rows[2])
+
+
+# ---------------------------------------------------------------- 内容审核拦截
+class InspectionTests(unittest.TestCase):
+    """上游内容审核拒绝（阿里云 data_inspection_failed）的处理。
+
+    真实踩过的坑：一条带图消息让整条对话彻底不能用——图一直在历史里，
+    之后每句提问都被同一张图卡住。这里锁住三条防线：
+    认得出这个错误、能定位到是哪张图、记住之后不再带。
+    """
+
+    CFG = {"context_turns": 5, "context_tokens": 128}
+    BODY = (
+        '{"code":"data_inspection_failed","message":"An error occurred in model serving, '
+        'error message is: [Input image [0] data may contain inappropriate content.]"}'
+    )
+
+    def raw(self):
+        return [
+            {
+                "role": "user",
+                "text": "看看这张图",
+                "uid": "u1",
+                "images": ["data:image/jpeg;base64,AAAA"],
+            },
+            {"role": "assistant", "text": "好的", "uid": "a1"},
+            {"role": "user", "text": "你好", "uid": "u2"},
+        ]
+
+    def test_recognizes_upstream_rejection(self):
+        self.assertTrue(route_chat._is_inspection_error(400, self.BODY))
+        self.assertTrue(
+            route_chat._is_inspection_error(403, "Image inappropriate content detected")
+        )
+        # 普通报错不能被误判成审核问题，否则会被「摘图重发」掩盖
+        self.assertFalse(route_chat._is_inspection_error(400, "unknown field stream_options"))
+        self.assertFalse(route_chat._is_inspection_error(500, self.BODY))
+
+    def test_names_index_maps_whole_image(self):
+        media = _fake_media(2)
+        # [0] 是整次请求里第 0 张图
+        self.assertEqual([e["name"] for e in route_chat._suspect_media(media, self.BODY)], ["img0"])
+        # 上游没说序号：全部算可疑
+        everything = route_chat._suspect_media(media, "data_inspection_failed")
+        self.assertEqual(len(everything), 2)
+
+    def test_rejected_image_is_kept_out_next_turn(self):
+        messages, media = route_messages._build_messages(self.raw(), self.CFG, True)
+        self.assertEqual(media[0]["slot"], "u1#0")
+        # 记住之后重建：图不再发出去，但那条消息的文字还在（不能整条丢掉）
+        again, media2 = route_messages._build_messages(
+            self.raw(), self.CFG, True, skip_images={"u1#0"}
+        )
+        self.assertEqual(media2, [])
+        texts = [m["content"] for m in again if m["role"] == "user"]
+        self.assertIn("看看这张图", texts)
+
+    def test_messages_are_short(self):
+        """给用户看的文案要一行读完：报错态那块是整条消息高亮的，太长会顶掉半屏"""
+        for text in (route_chat._inspection_message(), route_chat._SKIP_NOTICE):
+            self.assertLessEqual(len(text), 30, f"文案太长：{text}")
+
+    def test_retry_clears_the_record(self):
+        route_chat._remember_rejected("s-retry", [{"slot": "u1#0"}])
+        self.assertEqual(route_chat._rejected_of("s-retry"), {"u1#0"})
+        route_chat._forget_rejected("s-retry")
+        self.assertEqual(route_chat._rejected_of("s-retry"), set())
+
+    def test_images_are_named_for_the_model(self):
+        """模型要知道附图叫什么，才能把文件名传给 generate（「用第二张图去跑」）"""
+        messages, _media = route_messages._build_messages(self.raw(), self.CFG, True)
+        content = [m for m in messages if m["role"] == "user"][0]["content"]
+        text = content[0]["text"]
+        self.assertIn("附图1", text)
+
+
+def _fake_media(count):
+    return [
+        {"slot": f"u1#{i}", "name": f"img{i}", "dataUrl": f"data:image/jpeg;base64,{i}"}
+        for i in range(count)
+    ]
 
 
 # ---------------------------------------------------------------- 回合互斥

@@ -62,6 +62,41 @@ def _pick_prompt_field(fields):
 _PROGRESS_MIN_INTERVAL = 0.4
 
 
+def _detail_of(fields, params, seed_keys, specified, ignored):
+    """这次生成实际提交了什么：给「点开看明细」用的完整参数表。
+
+    和工具轨迹不同——轨迹为了喂模型被截到 100 字，用户想核对参数时根本看不清。
+    这里按字段逐条记录最终值（已被 _fit_field_value 校准过、种子也已经落定），
+    并标出这个值是哪来的：模型指定 / 系统随机 / 工作流默认。
+
+    specified 是「(节点id, 字段key)」的集合，由调用方在真正套用模型给的值时收集——
+    不能拿模型传来的原始键去比：模型可能写的是中文 label 而不是 key。
+    """
+    by_id = {f["nodeId"]: f for f in fields}
+    rows = []
+    for node_id, values in (params or {}).items():
+        for key, value in values.items():
+            field = by_id.get(node_id) or {}
+            label = field.get("label") or key
+            if key in seed_keys:
+                source = "系统随机"
+            elif (node_id, key) in specified:
+                source = "模型指定"
+            else:
+                source = "工作流默认"
+            rows.append(
+                {
+                    "node": node_id,
+                    "key": key,
+                    "label": label,
+                    "type": field.get("type") or "",
+                    "value": value,
+                    "source": source,
+                }
+            )
+    return {"params": rows, "ignored": list(ignored or [])}
+
+
 def _random_int(field):
     """按字段的 min / max 取一个随机整数，范围和画布上的骰子一致"""
     def bound(raw, fallback):
@@ -262,7 +297,14 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
     """
     import aiohttp
 
-    from ...comfy import _comfy_base, _collect_outputs, _collect_texts, _prompt_error, _wait_outputs
+    from ...comfy import (
+        _comfy_base,
+        _collect_outputs,
+        _collect_texts,
+        _fetch_node_inputs,
+        _prompt_error,
+        _wait_outputs,
+    )
     from ...media import _apply_media_params, _apply_params
     from ...workflows import _clean_fields, _load_fields, _read_workflow
 
@@ -278,12 +320,44 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
 
     fields = _clean_fields(_load_fields(name), workflow)
     params = {}
+    # (节点id, 字段key)：明细里标「模型指定」用。按套用后的真实字段收集，
+    # 模型写中文 label 也能对上
+    specified = set()
     prompt = str(args.get("prompt") or "").strip()
     if prompt:
         target = _pick_prompt_field(fields)
         if target is None:
             return False, {"error": f"工作流「{name}」没有可填提示词的文本字段"}
         params.setdefault(target["nodeId"], {})[target["key"]] = prompt
+        specified.add((target["nodeId"], target["key"]))
+
+    origin = _comfy_base(request)
+    # 提交前先拿 ComfyUI 的权威输入定义（类型 / 选项 / 范围）。
+    # 字段配置里存的选项可能已经过期——节点更新后多几项少几项，
+    # 拿旧列表校验「16:9 Cinematic Widescreen」这类写法必然误判。
+    defs = {}
+    try:
+        async with aiohttp.ClientSession() as session:
+            for class_type in {
+                str(node.get("class_type") or "")
+                for node in workflow.values()
+                if isinstance(node, dict)
+            }:
+                if not class_type:
+                    continue
+                payload = await _fetch_node_inputs(session, origin, class_type)
+                if payload:
+                    defs[class_type] = payload
+    except aiohttp.ClientError:
+        # 拿不到定义不阻断生成：退回字段配置里那份选项
+        defs = {}
+
+    def live_options(field):
+        """这个字段在 ComfyUI 里的真实选项（拿不到返回 None）"""
+        node = workflow.get(field.get("nodeId")) if isinstance(workflow, dict) else None
+        class_type = str((node or {}).get("class_type") or "")
+        payload = defs.get(class_type) or {}
+        return (payload.get("options") or {}).get(field.get("key"))
 
     # 额外参数：键可以是字段 key，也可以是界面上显示的名字
     extra = args.get("params")
@@ -300,15 +374,33 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
                 # 静默丢掉会让模型以为设置成功了，这里记下来回给模型说明
                 ignored.append(str(key))
                 continue
-            fitted, problem = _fit_field_value(field, value)
+            fitted, problem = _fit_field_value(field, value, live_options(field))
             if problem:
-                return False, {"error": problem}
+                # 失败时也要让用户看到「模型到底传了什么」：参数校验失败最常见的原因
+                # 就是模型编了个不存在的值，光看一条报错看不出它原本想填什么
+                return False, {
+                    "error": problem,
+                    "detail": {
+                        "params": [
+                            {
+                                "node": field.get("nodeId") or "",
+                                "key": field.get("key") or str(key),
+                                "label": field.get("label") or str(key),
+                                "type": field.get("type") or "",
+                                "value": value,
+                                "source": "模型指定",
+                            }
+                        ],
+                        "ignored": [],
+                    },
+                }
             # 图像列表在节点里是一个 JSON 字符串数组；模型直接给数组时先转成字符串，
             # output→input 的接入在 _apply_media_params 里统一做
             if field.get("type") == "image_list" and isinstance(fitted, list):
                 fitted = json.dumps(fitted, ensure_ascii=False)
             params.setdefault(field["nodeId"], {})[field["key"]] = fitted
             explicit.add(field["key"])
+            specified.add((field["nodeId"], field["key"]))
             # 记下这次真正给了值的图片字段：warning 要按实际内容判断，
             # 只看 params 里有没有这个键会被「传了空字符串」骗过去
             if field.get("type") in ("image", "image_list") and fitted not in ("", [], None):
@@ -316,6 +408,9 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
 
     # 随机种子：模型没显式指定就重新抽一个（模型显式传了 = 用户要固定种子，保持不动）
     rolled_seeds = _roll_random_seeds(fields, params, explicit)
+    rolled_keys = {f["key"] for f in fields if (f.get("label") or f.get("key")) in rolled_seeds}
+    # 实际提交的完整参数表：用户点开就能核对提示词 / 种子 / 比例到底传了什么
+    detail = _detail_of(fields, params, rolled_keys, specified, ignored)
 
     _apply_params(workflow, params)
     _apply_media_params(workflow, name)
@@ -323,7 +418,6 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
     # ImagePicker 执行时 json.loads 会直接报「Expecting value」
     _normalize_image_paths(workflow)
 
-    origin = _comfy_base(request)
     progress_task = None
     try:
         async with aiohttp.ClientSession() as session:
@@ -389,7 +483,13 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
         }
     # 工作流有图片输入、这次却一张没挂：多半是用户让「用这张图去改」而模型只填了提示词。
     # 不自动帮它塞图（那会把文生图也改成图生图），只把事实回给模型，让它自己判断要不要补跑
-    payload = {"workflow": name, "images": images, "texts": texts, "ignored": ignored}
+    payload = {
+        "workflow": name,
+        "images": images,
+        "texts": texts,
+        "ignored": ignored,
+        "detail": detail,
+    }
     # 实际用的种子回给模型：用户说「就用这个种子再跑一张」时有据可依，
     # 也让「这张是哪个种子出的」在对话里可追溯
     if rolled_seeds:

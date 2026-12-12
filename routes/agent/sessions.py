@@ -18,6 +18,54 @@ from ...core.agent.sessions import (
 )
 
 
+# 落盘时会保留下来的消息字段名 / 产物字段名。
+#
+# 白名单式清洗的代价是「新字段静默丢失」：往消息里加了一个字段，这里没同步，
+# 刷新后那个功能就消失了，界面上看不出任何异常（detail 就这么丢过一次）。
+# 前端 useAgent.js 里有对应的 MESSAGE_FIELDS / RESULT_FIELDS，
+# scripts/test_agent.py 会比对两边——**加字段时这几处要一起改**。
+MESSAGE_FIELDS = (
+    "role",
+    "codeOpen",
+    "text",
+    "images",
+    "files",
+    "results",
+    "trace",
+    "model",
+    "skill",
+    "ts",
+    "uid",
+    "error",
+)
+
+RESULT_FIELDS = ("label", "workflow", "refs", "texts", "detail", "textOpen")
+
+
+def _warn_dropped_fields(item, where, known=None):
+    """前端带了、后端白名单不认识的字段：打一条日志，别静默丢掉。
+
+    只提示、不改行为——真要保留什么字段，改对应那几处白名单。
+    每个字段只提示一次，避免每次保存都刷屏。
+    """
+    if not isinstance(item, dict):
+        return
+    allowed = set(known if known is not None else MESSAGE_FIELDS)
+    dropped = {str(key) for key in item if key not in allowed}
+    fresh = dropped - _warned_fields
+    if not fresh:
+        return
+    _warned_fields.update(fresh)
+    print(
+        f"[Infinite-Canvas] 会话{where}里有后端不落盘的字段：{'、'.join(sorted(fresh))}"
+        "（要保存就在 routes/agent/sessions.py 的白名单里补上）"
+    )
+
+
+# 已经提示过「字段被丢弃」的名字：同一进程内只提醒一次
+_warned_fields = set()
+
+
 def _clean_results(results):
     """生成产物只存引用（filename / subfolder / type）。
 
@@ -28,6 +76,8 @@ def _clean_results(results):
     for res in (results or [])[:10]:
         if not isinstance(res, dict):
             continue
+        # 产物层同样防丢字段：detail 当初就是在这一层被丢掉的
+        _warn_dropped_fields(res, "产物", known=RESULT_FIELDS)
         refs = []
         for ref in (res.get("refs") or [])[:24]:
             if not isinstance(ref, dict) or not ref.get("filename"):
@@ -44,14 +94,116 @@ def _clean_results(results):
         texts = [str(text)[:20000] for text in (res.get("texts") or [])[:8] if isinstance(text, str)]
         if not refs and not texts:
             continue
-        cleaned.append(
+        entry = {
+            "label": str(res.get("label") or res.get("workflow") or "")[:200],
+            "workflow": str(res.get("workflow") or "")[:200],
+            "refs": refs,
+            "texts": texts,
+        }
+        # 参数明细：命中这个白名单之前会被整个丢掉，刷新后「明细」按钮就没了。
+        # 它和 refs / texts 一样是产物的附属数据，一并存下来
+        detail = _clean_detail(res.get("detail"))
+        if detail:
+            entry["detail"] = detail
+        # 正文折叠状态：用户点过箭头才写，没点过的不存——
+        # 由前端按「长文默认收起」自己算，也免得老产物多出一个无意义的字段。
+        # 单段文本是布尔；多段文本是逐段的布尔数组（每段一个开关）
+        text_open = _clean_text_open(res.get("textOpen"), len(texts))
+        if text_open is not None:
+            entry["textOpen"] = text_open
+        cleaned.append(entry)
+    return cleaned
+
+
+def _clean_text_open(value, count):
+    """清洗正文折叠状态，返回 bool / [bool…] / None（None = 不存）。
+
+    单段文本存一个布尔；多段文本存逐段的数组，长度要和 texts 对齐——
+    对不齐就整份丢掉，让前端回落到「长文默认收起」，别让错位的数组把
+    第 2 段的收起状态套到第 1 段上。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, list) and count > 1:
+        flags = value[:count]
+        # 每一项都得是布尔：混进字符串 / null 就当没存过，别猜用户什么意思
+        if flags and all(isinstance(item, bool) for item in flags):
+            # 段数变少（产物被裁到 8 段）时多出来的丢掉，缺的位按「展开」补齐
+            return (flags + [True] * count)[:count]
+    return None
+
+
+# 明细里单条参数值的长度上限：提示词可能很长，但没必要把整段几十 KB 的文本
+# 每次都读回来；超长的部分在明细里截断，正文本身还在消息 / 产物里
+_DETAIL_VALUE_MAX = 20000
+
+
+def _clean_detail(detail):
+    """清洗生成明细：参数逐条校验，值只留 JSON 能表达的东西。
+
+    结构是 {params: [{node, key, label, type, value, source}], ignored: [...]}。
+    任何一层不合法就整条丢掉，别让前端拿到半截数据渲染出错。
+    """
+    if not isinstance(detail, dict):
+        return None
+    params = []
+    for row in (detail.get("params") or [])[:60]:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "")[:120]
+        node = str(row.get("node") or "")[:60]
+        if not key or not node:
+            continue
+        value = row.get("value")
+        if isinstance(value, str):
+            value = value[:_DETAIL_VALUE_MAX]
+        elif isinstance(value, (int, float, bool)) or value is None:
+            pass
+        elif isinstance(value, list):
+            value = value[:64]
+        elif isinstance(value, dict):
+            # 只保留能 JSON 化的标量值，避免把奇怪的对象带进会话文件
+            value = {
+                str(k)[:80]: v
+                for k, v in list(value.items())[:32]
+                if isinstance(v, (str, int, float, bool)) or v is None
+            }
+        else:
+            value = str(value)[:_DETAIL_VALUE_MAX]
+        params.append(
             {
-                "label": str(res.get("label") or res.get("workflow") or "")[:200],
-                "workflow": str(res.get("workflow") or "")[:200],
-                "refs": refs,
-                "texts": texts,
+                "node": node,
+                "key": key,
+                "label": str(row.get("label") or key)[:200],
+                "type": str(row.get("type") or "")[:40],
+                "value": value,
+                "source": str(row.get("source") or "")[:20],
             }
         )
+    ignored = [str(item)[:120] for item in (detail.get("ignored") or [])[:30]]
+    if not params and not ignored:
+        return None
+    return {"params": params, "ignored": ignored}
+
+
+# 正文里最多认这么多个代码块：正常回复里不会超过十几个，
+# 多出来的键直接丢掉，免得一份坏数据把会话文件撑大
+_MAX_CODE_OPEN = 40
+
+
+def _clean_code_open(value):
+    """清洗正文代码块的折叠状态：{"段号": bool}。
+
+    段号必须是 0 起的整数、值必须是布尔，任何一条不合法就丢掉那一条——
+    错位的键会让第 2 段的收起状态套到第 1 段上，比没有更糟。
+    返回 {} 表示「什么都不存」，前端按长度算默认值。
+    """
+    if not isinstance(value, dict):
+        return {}
+    cleaned = {}
+    for key, flag in list(value.items())[:_MAX_CODE_OPEN]:
+        if isinstance(flag, bool) and str(key).isdigit() and int(key) < _MAX_CODE_OPEN:
+            cleaned[str(int(key))] = flag
     return cleaned
 
 
@@ -225,11 +377,19 @@ async def save_session(request):
             cleaned_results = _clean_results(item.get("results"))
             if cleaned_results:
                 entry["results"] = cleaned_results
+        # 正文里代码块的折叠状态：{"段号": 是否展开}。
+        # 键是代码块在正文里的段号（前端 msgParts 的 pi），不是块内下标。
+        code_open = _clean_code_open(item.get("codeOpen"))
+        if code_open:
+            entry["codeOpen"] = code_open
         # 工具轨迹：只存名字 / 状态 / 关键参数，供下一轮回填「上一轮做过什么」
         if item.get("trace"):
             cleaned_trace = _clean_trace(item.get("trace"))
             if cleaned_trace:
                 entry["trace"] = cleaned_trace
+        # 防复发：前端发了后端不认识的字段时留一条日志。
+        # 白名单丢字段最坑的是「没有任何提示」——功能看着没生效，却查不出原因
+        _warn_dropped_fields(item, "消息")
         cleaned.append(entry)
     session_id, session = _ensure_session(session_id)
     added = []
@@ -263,6 +423,15 @@ async def save_session(request):
     # 这条会话当前用哪个技能：切回来时前端据此恢复
     if "skill" in payload:
         session["skill"] = str(payload.get("skill") or "")[:60]
+    # 被服务商内容审核拒过的图（"uid#序号"）：后端内存里也记一份，
+    # 落盘这份是为了进程重启后仍能摘掉它们，不让同一张图再把对话卡死
+    if "images_denied" in payload:
+        denied = payload.get("images_denied")
+        session["images_denied"] = (
+            [str(item)[:120] for item in denied[:100] if isinstance(item, str)]
+            if isinstance(denied, list)
+            else []
+        )
     _save_session(session_id, session)
     return web.json_response(
         {

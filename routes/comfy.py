@@ -2,7 +2,6 @@
 
 import re
 import uuid
-from urllib.parse import quote
 import aiohttp
 from aiohttp import web
 from ..core.workflows import _preview_node_ids, _read_workflow, _safe_name
@@ -14,11 +13,11 @@ from ..core.media import (
     _save_input_images,
 )
 from ..core.comfy import (
-    _NODE_INPUTS_CACHE,
     _abort_prompt,
     _collect_outputs,
     _collect_texts,
     _comfy_base,
+    _fetch_node_inputs,
     _history_item,
     _prompt_error,
     _queue_prompt_id,
@@ -51,44 +50,13 @@ async def list_loras(request):
     return web.json_response({"loras": []})
 
 
-def _input_spec_meta(spec):
-    """把 ComfyUI 的一个输入定义拆成 (类型名, 元信息)。
-
-    spec 的形态有几种（不同 ComfyUI 版本的写法不同）：
-      ["COMBO", {"options": [...]}]     新版：类型名 + 元信息
-      [["a", "b"], {...}]               旧版下拉：直接给选项列表
-      [{"显示名": "值"}, {...}]          选项是「显示名 -> 参数」的字典
-      ["INT", {"min": 0, "max": 100}]   数值
-      ["STRING", {"multiline": true}]   文本
-    """
-    if not isinstance(spec, list) or not spec:
-        return "", {}
-    first = spec[0]
-    meta = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-
-    # 旧版下拉框：第一个元素直接就是选项列表 / 字典，没有类型名
-    if isinstance(first, list):
-        return "COMBO", {"options": [str(item) for item in first], **meta}
-    if isinstance(first, dict):
-        return "COMBO", {"options": [str(item) for item in first.keys()], **meta}
-    if isinstance(first, str):
-        kind = first.upper()
-        # 新版把选项放在元信息的 options 里
-        values = meta.get("options")
-        if kind == "COMBO" and isinstance(values, list):
-            meta = {**meta, "options": [str(item) for item in values]}
-        elif kind == "COMBO" and isinstance(values, dict):
-            meta = {**meta, "options": [str(item) for item in values.keys()]}
-        return kind, meta
-    return "", {}
-
-
 async def list_node_inputs(request):
     """节点定义里的输入信息：下拉选项 + 真实类型，供工作流配置自动匹配控件
 
     返回 {"options": {键: [选项…]}, "types": {键: "COMBO"/"INT"/…}, "meta": {键: {...}}}。
     types / meta 是前端把参数自动映射成下拉框 / 滑块 / 开关的依据——
     只看工作流里的值猜不出 COMBO（模型名和普通字符串长得一样）。
+    解析逻辑在 core.comfy，和 agent 的 generate 共用同一份。
     """
     class_type = str(request.query.get("class_type", "") or "").strip()
     if not class_type:
@@ -96,51 +64,18 @@ async def list_node_inputs(request):
             {"options": {}, "types": {}, "meta": {}, "error": "缺少 class_type"}, status=400
         )
     origin = _comfy_base(request)
-    cache_key = f"{origin}|{class_type}"
-    cached = _NODE_INPUTS_CACHE.get(cache_key)
-    if cached and isinstance(cached, dict) and "types" in cached:
-        return web.json_response(cached)
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(f"{origin}/object_info/{quote(class_type)}") as response:
-                if response.status != 200:
-                    return web.json_response(
-                        {"options": {}, "types": {}, "meta": {}, "error": "节点类型不存在"}
-                    )
-                body = await response.json(content_type=None)
+            payload = await _fetch_node_inputs(session, origin, class_type)
     except aiohttp.ClientError as exc:
         return web.json_response(
             {"options": {}, "types": {}, "meta": {}, "error": f"连接 ComfyUI 失败: {exc}"},
             status=502,
         )
-
-    info = (body or {}).get(class_type)
-    # 少数节点包的返回键和请求类名不完全一致，只有一个节点时兜底取它
-    if not isinstance(info, dict):
-        values = [value for value in (body or {}).values() if isinstance(value, dict)]
-        info = values[0] if len(values) == 1 else {}
-    groups = info.get("input") or {}
-    options = {}
-    types = {}
-    meta_out = {}
-    for group in ("required", "optional"):
-        for key, spec in (groups.get(group) or {}).items():
-            kind, meta = _input_spec_meta(spec)
-            if not kind:
-                continue
-            if isinstance(meta.get("options"), list) and meta["options"]:
-                options[key] = meta["options"]
-            types[key] = kind
-            # 只回传前端用得上的数值 / 文本线索，别把整个元信息塞过去
-            brief = {}
-            for field in ("min", "max", "step", "default", "multiline"):
-                if field in meta:
-                    brief[field] = meta[field]
-            if brief:
-                meta_out[key] = brief
-    payload = {"options": options, "types": types, "meta": meta_out}
-    if types:
-        _NODE_INPUTS_CACHE[cache_key] = payload
+    if payload is None:
+        return web.json_response(
+            {"options": {}, "types": {}, "meta": {}, "error": "节点类型不存在"}
+        )
     return web.json_response(payload)
 
 

@@ -30,33 +30,98 @@
   <div v-for="(res, ri) in msg.results || []" :key="`res-${ri}`" class="ap-gen">
     <div class="ap-gen-head">
       <span class="ap-gen-name">{{ res.label || res.workflow || "生成结果" }}</span>
+      <!-- 折叠开关：紧跟标题（反推 / 打标这类文本产物经常几千字，整块铺满对话）。
+           状态存在 res.textOpen 里随消息落盘，刷新后保持用户上次的选择 -->
       <button
-        v-if="res.refs && res.refs.length"
-        class="ap-gen-act"
+        v-if="hasCollapsibleText(res) && !isMultiText(res)"
+        class="ap-gen-fold"
         type="button"
-        title="把这次生成的产物摆到画布上"
-        @click="pushResultToCanvas(res)"
+        :class="{ 'is-open': isTextOpen(res) }"
+        :title="isTextOpen(res) ? '收起正文' : '展开正文'"
+        :aria-expanded="isTextOpen(res) ? 'true' : 'false'"
+        @click="toggleText(res)"
       >
-        加到画布
+        <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+          <path
+            d="M6 9l6 6 6-6"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
       </button>
-      <!-- 只有一个文本产物时，动作和图片卡一样放在标题行里 -->
-      <div v-if="res.texts && res.texts.length === 1" class="ap-gen-headacts">
+      <!-- 标题行的全部动作放同一个容器：间距只由容器的 gap 决定，
+           不会因为按钮分属不同层级被推成「分居两端」 -->
+      <div class="ap-gen-acts">
+        <!-- 参数明细：这次到底提交了什么提示词 / 种子 / 比例，点开看完整 JSON -->
         <button
+          v-if="res.detail"
           class="ap-gen-act"
           type="button"
-          title="把这段文字建成画布上的文本节点"
-          @click="pushTextToCanvas(res.texts[0], res.label || res.workflow)"
+          :title="detailOpen[ri] ? '收起参数明细' : '查看这次实际提交的参数'"
+          @click="toggleDetail(ri)"
+        >
+          {{ detailOpen[ri] ? "收起明细" : "明细" }}
+        </button>
+        <button
+          v-if="res.refs && res.refs.length"
+          class="ap-gen-act"
+          type="button"
+          title="把这次生成的产物摆到画布上"
+          @click="pushResultToCanvas(res)"
         >
           加到画布
         </button>
+        <!-- 只有一个文本产物时，动作和图片卡一样放在标题行里 -->
+        <template v-if="res.texts && res.texts.length === 1">
+          <button
+            class="ap-gen-act"
+            type="button"
+            title="把这段文字建成画布上的文本节点"
+            @click="pushTextToCanvas(res.texts[0], res.label || res.workflow)"
+          >
+            加到画布
+          </button>
+          <button
+            class="ap-gen-act"
+            type="button"
+            title="复制这段文字"
+            @click="copyResultText(res.texts[0])"
+          >
+            复制
+          </button>
+        </template>
+      </div>
+    </div>
+    <!-- 参数明细：默认收起。用户想核对「到底传了什么提示词 / 种子」时才展开，
+         不占常驻版面；内容是后端记录的实际提交值，不是模型的自述 -->
+    <div v-if="detailOpen[ri] && res.detail" class="ap-gen-detail">
+      <div class="ap-gen-detail-head">
+        <span>本次实际提交</span>
         <button
-          class="ap-gen-act"
+          class="ap-gen-detail-copy"
           type="button"
-          title="复制这段文字"
-          @click="copyResultText(res.texts[0])"
+          :title="promptTextOf(res.detail) ? '复制这次实际提交的提示词' : '本次没有文本提示词'"
+          :disabled="!promptTextOf(res.detail)"
+          @click="copyPromptOf(res.detail)"
         >
-          复制
+          复制提示词
         </button>
+      </div>
+      <table v-if="detailRows(res.detail).length" class="ap-gen-detail-table">
+        <tr v-for="row in detailRows(res.detail)" :key="`${row.node}-${row.key}`">
+          <th :title="`${row.node} · ${row.key}`">{{ row.label }}</th>
+          <td>
+            <code>{{ row.text }}</code>
+          </td>
+          <td class="ap-gen-detail-src">{{ row.source }}</td>
+        </tr>
+      </table>
+      <pre v-else class="ap-gen-detail-raw">{{ detailJson(res.detail) }}</pre>
+      <div v-if="res.detail.ignored && res.detail.ignored.length" class="ap-gen-detail-note">
+        未生效的参数：{{ res.detail.ignored.join("、") }}
       </div>
     </div>
     <div v-if="res.items.length" class="ap-gen-grid" :class="`is-${res.items.length > 1 ? 'multi' : 'single'}`">
@@ -108,6 +173,27 @@
          标题行放不下，退化成贴在各自文本框上方 -->
     <template v-for="(text, ti) in res.texts" :key="`t${ti}`">
       <div v-if="res.texts.length > 1" class="ap-gen-textbar">
+        <!-- 每段一个折叠开关：只收自己这一段（多段常见是中英文各一份，
+             用户往往只想留中文） -->
+        <button
+          class="ap-gen-fold"
+          type="button"
+          :class="{ 'is-open': isTextOpen(res, ti) }"
+          :title="isTextOpen(res, ti) ? '收起这一段' : '展开这一段'"
+          :aria-expanded="isTextOpen(res, ti) ? 'true' : 'false'"
+          @click="toggleText(res, ti)"
+        >
+          <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+            <path
+              d="M6 9l6 6 6-6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
         <span class="ap-gen-textno">文本 {{ ti + 1 }}</span>
         <button
           class="ap-gen-act"
@@ -126,19 +212,24 @@
           复制
         </button>
       </div>
-      <pre class="ap-gen-text">{{ text }}</pre>
+      <pre
+        :ref="(el) => setTextEl(res, ti, el)"
+        class="ap-gen-text"
+        :class="{ 'is-collapsed': !isTextOpen(res, ti) }"
+      >{{ text }}</pre>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watchEffect } from "vue";
 import { toast } from "../../../shared/useToast.js";
 import { FILE_ASSET_DRAG_TYPE } from "../../../shared/assetDrag.js";
 import { setDragPreview } from "../../../shared/dragPreview.js";
 import { copyText } from "../utils/agentText.js";
 import { useAgentTools } from "../useAgentTools.js";
 import { openPreview } from "../useAgentPreview.js";
+import { flushMessages } from "../useAgent.js";
 
 const props = defineProps({
   // 一条助手消息：只用到 generating / stopping / results 三个字段
@@ -219,6 +310,233 @@ function onItemDragStart(event, res, index) {
       ? item.thumbUrl || event.currentTarget
       : event.currentTarget;
   setDragPreview(event, [layer]);
+}
+
+// ---------------------------------------------------------------- 正文折叠
+// 折叠状态记在产物自己身上（res.textOpen），而不是组件里的临时状态：
+// 消息落盘时它会跟着 results 一起存，刷新 / 换设备打开还是收起的样子。
+//
+// 两段式结构：
+//   单段文本  textOpen 是布尔值        —— 整块一个开关
+//   多段文本  textOpen 是布尔值数组    —— 每段各自一个开关（打标一次出好几条，
+//             常是中英文各一段，用户只想留中文、把英文收起来）
+// 没记录过的老产物按「长文默认收起」现场算，见 isTextOpen。
+//
+// 判据用**渲染高度**而不是字数：中文一行才二十来字，500 字的提示词已经是
+// 两屏多；而 900 个字的中英混排可能只有 6 行。按字数设阈值，中文长文会漏收、
+// 英文长文会误收（实测同样 900 字符，中文 476px、英文 361px）。
+const FOLD_OVER_PX = 200; // 超过这个高度就默认收起（一屏大约能看这么多）
+
+function textAt(res, index) {
+  const texts = res && Array.isArray(res.texts) ? res.texts : [];
+  return String(texts[index] ?? "");
+}
+
+/** 这个产物分段没有：多段时标题行那个开关收起全部，每段的开关各管自己 */
+function isMultiText(res) {
+  return Array.isArray(res?.texts) && res.texts.length > 1;
+}
+
+/** 有没有正文可折 */
+function hasCollapsibleText(res) {
+  return !!(res && Array.isArray(res.texts) && res.texts.length);
+}
+
+// 每个产物的每一段量一个「自然高度」。
+//
+// 为什么不用 watch + reactive 存：高度属于 DOM 事实，不是业务状态——
+// 窗口宽度一变，同一段文字的高度就变了，存个 reactive 值会立刻过期。
+// 这里用 WeakMap（键是产物对象，WeakMap 不参与响应式）当缓存，
+// 靠下面 watchEffect 在「宽度 / 内容 / 段数」变化时重算，算完顺手把值留在缓存里，
+// 模板里的 isTextOpen 直接读它——不依赖任何 mounted 时机。
+const natural = new WeakMap();
+const textEls = new Map(); // "产物定位键" -> <pre> 元素
+
+function elKey(res, index) {
+  // 产物没有稳定 id，用 label + workflow + 段号拼一个；同一张卡片里足够唯一
+  return `${res?.label || ""}|${res?.workflow || ""}|${index}`;
+}
+
+function setTextEl(res, index, el) {
+  const key = elKey(res, index);
+  if (!el) {
+    textEls.delete(key);
+    return;
+  }
+  textEls.set(key, el);
+}
+
+/** 实测高度；拿不到元素或量不出时返回 null，调用方回落到字符数估算 */
+function measureText(res, index) {
+  const target = textEls.get(elKey(res, index));
+  if (!target) return null;
+  const wasCollapsed = target.classList.contains("is-collapsed");
+  try {
+    // 收起态把 max-height 限死了，scrollHeight 量的是裁剪后的内容：
+    // 先摘类，再读 offsetHeight 强制一次同步重排，拿到的是自然高度
+    if (wasCollapsed) target.classList.remove("is-collapsed");
+    // 读 scrollHeight 前先触发重排，否则可能读到摘类前的布局值
+    void target.offsetHeight;
+    const height = target.scrollHeight;
+    return height > 0 ? height : null;
+  } finally {
+    if (wasCollapsed) target.classList.add("is-collapsed");
+  }
+}
+
+function naturalHeight(res, index) {
+  return natural.get(res)?.[index]?.height ?? null;
+}
+
+/** 第 index 段是否展开。
+ *  用户点过 → 听用户的；没点过 → 内容超出一屏（FOLD_OVER_PX）就收起。
+ *  高度优先实测（中英文混排也准），量不到时按字符数粗估 */
+function isTextOpen(res, index = 0) {
+  const stored = res?.textOpen;
+  const explicit = isMultiText(res)
+    ? Array.isArray(stored)
+      ? stored[index]
+      : undefined
+    : stored;
+  if (typeof explicit === "boolean") return explicit;
+
+  const measured = naturalHeight(res, index);
+  if (measured !== null) return measured <= FOLD_OVER_PX;
+  return textAt(res, index).length <= ESTIMATE_PER_PX * FOLD_OVER_PX;
+}
+
+// 量不到元素时的兜底：一行约 22 个汉字，200px 大约 9 行，即 200 字上下
+const ESTIMATE_PER_PX = 1.1;
+
+// 重新测量：宽度变了（换行数变）、正文变了（流式 / 切会话）、段数变了，
+// 都需要按新的实际高度重判。rAF 里做，等 DOM 布局稳定再读数
+let measureFrame = 0;
+
+function measureAll() {
+  measureFrame = 0;
+  for (const res of props.msg.results || []) {
+    const texts = Array.isArray(res.texts) ? res.texts : [];
+    const entries = texts.map((text, index) => ({ height: measureText(res, index), text }));
+    natural.set(res, entries);
+  }
+}
+
+function scheduleMeasure() {
+  if (measureFrame) return;
+  measureFrame = requestAnimationFrame(measureAll);
+}
+
+// 视口宽度：布局换行取决于它，宽度一变高度就变
+const windowWidth = ref(0);
+function onResize() {
+  windowWidth.value = window.innerWidth;
+  scheduleMeasure();
+}
+
+onMounted(() => {
+  windowWidth.value = window.innerWidth;
+  window.addEventListener("resize", onResize);
+  scheduleMeasure();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", onResize);
+  if (measureFrame) cancelAnimationFrame(measureFrame);
+});
+
+// 内容 / 段数 / 宽度变化后重量一次
+watchEffect(() => {
+  // 读一遍依赖：结果列表、每段正文、窗口宽度
+  for (const res of props.msg.results || []) {
+    if (Array.isArray(res.texts)) res.texts.join("");
+  }
+  // windowWidth 参与依赖：换行数变了，高度就得重量
+  windowWidth.value;
+  nextTick(scheduleMeasure);
+});
+
+/** 点某一格的开关：单段改布尔，多段只改自己那一项 */
+function toggleText(res, index = 0) {
+  const next = !isTextOpen(res, index);
+  if (!isMultiText(res)) {
+    res.textOpen = next;
+  } else {
+    // 多段：把没存过的那几项先按默认值铺出来，否则数组会缺位
+    const current = res.texts.map((_, i) => isTextOpen(res, i));
+    current[index] = next;
+    res.textOpen = current;
+  }
+  // 立刻落盘：消息只在发消息 / 切会话时保存，不主动存的话点完就刷新会丢
+  flushMessages();
+}
+
+// ---------------------------------------------------------------- 参数明细
+// 每条产物一个展开状态，默认收起：明细是排查用的，不该常驻把对话顶长
+const detailOpen = reactive({});
+
+function toggleDetail(index) {
+  detailOpen[index] = !detailOpen[index];
+}
+
+/** 明细的逐行展开：表格里完整显示值，长提示词自动折行 */
+function detailRows(detail) {
+  const params = detail && Array.isArray(detail.params) ? detail.params : [];
+  return params
+    .filter((row) => row && (row.label || row.key))
+    .map((row) => {
+      const raw = row.value;
+      const text =
+        raw && typeof raw === "object"
+          ? JSON.stringify(raw)
+          : String(raw ?? "");
+      return {
+        node: row.node || "",
+        key: row.key || "",
+        label: row.label || row.key || "",
+        text,
+        source: row.source || "",
+      };
+    });
+}
+
+function detailJson(detail) {
+  try {
+    return JSON.stringify(detail, null, 2);
+  } catch {
+    return String(detail);
+  }
+}
+
+/** 这次提交的提示词正文：取文本类字段里最长的那条。
+ *  工作流的文本字段不止一个（正向 / 反向 / 文件名），提示词一定是其中最长的
+ *  ——模型写的往往是一大段描述，反向词和标签都很短。 */
+function promptTextOf(detail) {
+  const params = detail && Array.isArray(detail.params) ? detail.params : [];
+  let best = "";
+  for (const row of params) {
+    if (row.type !== "text" && row.type !== "textarea") continue;
+    const text = typeof row.value === "string" ? row.value : "";
+    if (text.length > best.length) best = text;
+  }
+  // 没有任何文本字段时就退回最长的那条字符串值（有些工作流把提示词放在别的类型里）
+  if (!best) {
+    for (const row of params) {
+      const text = typeof row.value === "string" ? row.value : "";
+      if (!text.includes("infinite_canvas_") && text.length > best.length) best = text;
+    }
+  }
+  return best.trim();
+}
+
+async function copyPromptOf(detail) {
+  const text = promptTextOf(detail);
+  if (!text) {
+    toast.error("这次没有文本提示词");
+    return;
+  }
+  const ok = await copyText(text);
+  if (ok) toast("提示词已复制");
+  else toast.error("复制失败，请手动选中");
 }
 </script>
 
@@ -338,9 +656,12 @@ function onItemDragStart(event, res, index) {
   color: var(--c-muted);
 }
 
+/* 按钮本身不定位：贴右由 .ap-gen-acts 容器统一负责。
+   以前每个按钮都写 margin-left: auto，再用 `+ .ap-gen-act` 抵消；
+   而「明细」和「加到画布」分属不同层级（标题行 / 文本动作组），
+   抵消规则够不着，auto 就把组内间距撑成了「分居两端」 */
 .ap-gen-act {
   flex: none;
-  margin-left: auto;
   padding: 2px 8px;
   border: 1px solid var(--c-line);
   border-radius: 999px;
@@ -350,9 +671,139 @@ function onItemDragStart(event, res, index) {
   cursor: pointer;
 }
 
+/* 正文折叠开关：紧跟标题的小箭头，和过程流里的 caret 保持同一套视觉 */
+.ap-gen-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+/* 展开时箭头朝上，收起时朝下：和内容的方向一致，不用记「开 = 向下还是向上」 */
+.ap-gen-fold.is-open {
+  transform: rotate(180deg);
+}
+
+.ap-gen-fold:hover {
+  color: var(--c-text);
+}
+
+/* 标题行的动作区：整体贴右（margin-left: auto 加在容器上，不散在每个按钮上），
+   内部间距和标题行的 gap 一致。标题再长也只会把动作区推满宽度，按钮仍贴着右边缘 */
+.ap-gen-acts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 只有一两个按钮时标题容易把动作挤到换行：动作区不收缩，标题自己缩（上面已省略号） */
+.ap-gen-acts > * {
+  flex: none;
+}
+
 .ap-gen-act:hover {
   border-color: var(--c-accent);
   color: var(--c-accent);
+}
+
+/* 参数明细：贴左对齐的紧凑表格，长提示词折行显示 */
+.ap-gen-detail {
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: 10px;
+  background: var(--c-surface-2);
+  font-size: 11px;
+  color: var(--c-muted);
+}
+
+.ap-gen-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--c-text);
+}
+
+.ap-gen-detail-copy {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ap-gen-detail-copy:hover:not(:disabled) {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+/* 没有文本提示词时（纯图生图 / 视频工作流）按钮置灰，点了也没东西可复制 */
+.ap-gen-detail-copy:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ap-gen-detail-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ap-gen-detail-table th {
+  width: 1%;
+  padding: 2px 8px 2px 0;
+  text-align: left;
+  font-weight: 500;
+  color: var(--c-muted);
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.ap-gen-detail-table td {
+  padding: 2px 0;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.ap-gen-detail-table code {
+  color: var(--c-text);
+  font-size: 10.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.ap-gen-detail-src {
+  width: 1%;
+  padding-left: 8px !important;
+  white-space: nowrap;
+  color: var(--c-muted-2, var(--c-muted));
+}
+
+.ap-gen-detail-raw {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 10.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.ap-gen-detail-note {
+  margin-top: 6px;
+  color: var(--accent-yellow);
 }
 
 .ap-gen-grid {
@@ -439,17 +890,6 @@ function onItemDragStart(event, res, index) {
   word-break: break-all;
 }
 
-/* 标题行右侧的按钮组：文本产物和图片产物一样，动作跟标题同一行 */
-.ap-gen-headacts {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.ap-gen-headacts .ap-gen-act {
-  margin-left: 0;
-}
-
 /* 标题行下面直接跟文本框：别再叠一份上间距 */
 .ap-gen-head + .ap-gen-text {
   margin-top: 0;
@@ -478,7 +918,11 @@ function onItemDragStart(event, res, index) {
   margin-top: 4px;
 }
 
-/* 文本类产物（SaveText 之类）：等宽排版，长行折行不横向滚动 */
+/* 文本类产物（SaveText 之类）：等宽排版，长行折行不横向滚动。
+   **这里不设 max-height**：高度完全交给折叠开关（收起 132px / 展开自然高度）。
+   之前为了「别把对话顶穿」加过 max-height: 460px，结果和折叠逻辑打架——
+   内容已经被容器截断，再判断「长不长」就没有意义了，而且展开态的滚动条
+   让收起按钮看起来没效果。要变短就点箭头，要全看就点箭头，不再有第二种截断 */
 .ap-gen-text {
   margin: 6px 0 0;
   padding: 8px;
@@ -489,6 +933,19 @@ function onItemDragStart(event, res, index) {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 收起状态：只露前面几行，点箭头展开。
+   必须排在 .ap-gen-text 之后：这里用了 margin 简写，会把 margin-top 一起重置，
+   所以要把 `.ap-gen-textbar + .ap-gen-text` 的 4px 直接写全，别指望继承。
+   max-height 而不是 display:none——留个「还有内容」的视觉暗示；
+   底部渐隐用 mask，不额外铺背景色，亮暗主题都能用 */
+.ap-gen-text.is-collapsed {
+  max-height: 132px;
+  margin: 4px 0 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
 }
 
 /* 流式回复尚未吐出内容时的三点动画 */

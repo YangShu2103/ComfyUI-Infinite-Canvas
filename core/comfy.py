@@ -320,3 +320,88 @@ def _collect_texts(outputs):
             for key in ("text", "texts", "string"):
                 push(ui.get(key))
     return texts
+
+
+# ---------------------------------------------------------------- 节点输入定义
+# 前端「工作流配置」和 agent 的 generate 共用这一份：
+# 选项以 ComfyUI 的 /object_info 为准，而不是用户存下来的字段配置——
+# 节点更新后字段配置里的选项会过期（少了几项、多了几项），拿它校验必错。
+
+def _input_spec_meta(spec):
+    """把 ComfyUI 的一个输入定义拆成 (类型名, 元信息)。
+
+    spec 的形态有几种（不同 ComfyUI 版本的写法不同）：
+      ["COMBO", {"options": [...]}]     新版：类型名 + 元信息
+      [["a", "b"], {...}]               旧版下拉：直接给选项列表
+      [{"显示名": "值"}, {...}]          选项是「显示名 -> 参数」的字典
+      ["INT", {"min": 0, "max": 100}]   数值
+      ["STRING", {"multiline": true}]   文本
+    """
+    if not isinstance(spec, list) or not spec:
+        return "", {}
+    first = spec[0]
+    meta = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+
+    # 旧版下拉框：第一个元素直接就是选项列表 / 字典，没有类型名
+    if isinstance(first, list):
+        return "COMBO", {"options": [str(item) for item in first], **meta}
+    if isinstance(first, dict):
+        return "COMBO", {"options": [str(item) for item in first.keys()], **meta}
+    if isinstance(first, str):
+        kind = first.upper()
+        # 新版把选项放在元信息的 options 里
+        values = meta.get("options")
+        if kind == "COMBO" and isinstance(values, list):
+            meta = {**meta, "options": [str(item) for item in values]}
+        elif kind == "COMBO" and isinstance(values, dict):
+            meta = {**meta, "options": [str(item) for item in values.keys()]}
+        return kind, meta
+    return "", {}
+
+
+def _parse_object_info(class_type, body):
+    """把 /object_info 的返回整理成 {options, types, meta}"""
+    info = (body or {}).get(class_type)
+    # 少数节点包的返回键和请求类名不完全一致，只有一个节点时兜底取它
+    if not isinstance(info, dict):
+        values = [value for value in (body or {}).values() if isinstance(value, dict)]
+        info = values[0] if len(values) == 1 else {}
+    groups = info.get("input") or {}
+    options, types, meta_out = {}, {}, {}
+    for group in ("required", "optional"):
+        for key, spec in (groups.get(group) or {}).items():
+            kind, meta = _input_spec_meta(spec)
+            if not kind:
+                continue
+            if isinstance(meta.get("options"), list) and meta["options"]:
+                options[key] = meta["options"]
+            types[key] = kind
+            # 只回传用得上的数值 / 文本线索，别把整个元信息塞过去
+            brief = {}
+            for field in ("min", "max", "step", "default", "multiline"):
+                if field in meta:
+                    brief[field] = meta[field]
+            if brief:
+                meta_out[key] = brief
+    return {"options": options, "types": types, "meta": meta_out}
+
+
+async def _fetch_node_inputs(session, origin, class_type):
+    """取一个节点类的输入定义（带进程内缓存）。失败返回 None，由调用方决定怎么兜底。"""
+    from urllib.parse import quote
+
+    cache_key = f"{origin}|{class_type}"
+    cached = _NODE_INPUTS_CACHE.get(cache_key)
+    if cached and isinstance(cached, dict) and "types" in cached:
+        return cached
+    try:
+        async with session.get(f"{origin}/object_info/{quote(class_type)}") as response:
+            if response.status != 200:
+                return None
+            body = await response.json(content_type=None)
+    except Exception:
+        return None
+    payload = _parse_object_info(class_type, body)
+    if payload.get("types"):
+        _NODE_INPUTS_CACHE[cache_key] = payload
+    return payload
