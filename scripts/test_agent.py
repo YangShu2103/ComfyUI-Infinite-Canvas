@@ -130,6 +130,7 @@ route_chat = importlib.import_module("infcanvas.routes.agent.chat")
 route_state = importlib.import_module("infcanvas.routes.agent.state")
 agent_tools = importlib.import_module("infcanvas.core.agent.tools")
 agent_tool_read = importlib.import_module("infcanvas.core.agent.tools.read")
+agent_tool_generate = importlib.import_module("infcanvas.core.agent.tools.generate")
 media = importlib.import_module("infcanvas.core.media")
 prompts = importlib.import_module("infcanvas.core.agent.prompt")
 
@@ -227,6 +228,33 @@ class AgentToolTests(unittest.TestCase):
         )
         self.assertIsNone(agent_tools._sampling_frame({"nodes": {"1": {"state": "finished"}}}, "progress_state"))
         self.assertIsNone(agent_tools._sampling_frame({"value": 1, "max": 0}, "progress"))
+
+    def test_detail_rows_use_each_field_not_the_node(self):
+        """同一个节点上有多个字段时，明细要按「节点 + 字段」取值。
+
+        曾经只按 nodeId 索引：一个节点有提示词和种子两个字段时，后一条会盖掉
+        前一条，明细表里提示词那一行显示成「种子」、类型变成 random；前端的
+        「复制提示词」靠 type 找文本字段，也就跟着找不到（当时靠最长字符串兜底
+        才没崩）。这条用例专门盯住那个索引键。
+        """
+        fields = [
+            {"nodeId": "6", "key": "text", "label": "提示词", "type": "text"},
+            {"nodeId": "6", "key": "seed", "label": "种子", "type": "random"},
+        ]
+        detail = agent_tool_generate._detail_of(
+            fields,
+            {"6": {"text": "一只橘猫", "seed": 42}},
+            {"seed"},
+            {("6", "text")},
+            [],
+        )
+        rows = {row["key"]: row for row in detail["params"]}
+        self.assertEqual(rows["text"]["label"], "提示词")
+        self.assertEqual(rows["text"]["type"], "text")
+        self.assertEqual(rows["text"]["source"], "模型指定")
+        self.assertEqual(rows["seed"]["label"], "种子")
+        self.assertEqual(rows["seed"]["type"], "random")
+        self.assertEqual(rows["seed"]["source"], "系统随机")
 
     def test_parallel_read_only_exposes_inspect(self):
         self.assertTrue(agent_tools.is_parallel_read_tool("inspect"))

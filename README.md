@@ -24,6 +24,8 @@
 
 - **多条对话互不踩**：同一张画布同一时刻只允许一条对话在跑，第二个标签页直接提示等待；不同标签页写同一条会话时按消息 uid 合并，不会整份覆盖丢历史
 
+- **一张图被内容审核拦下，不会废掉整条对话**：通义 DashScope 的 `data_inspection_failed` 是整次请求被拒，历史里带着那张图时之后每句提问都会失败。助手认得这个错误，本轮自动换成不带图的版本重发并挂一条说明，之后的提问默认不再带它（记录随会话落盘，重启也不复发），换图后点「重试带图」即可恢复
+
 - **多模型 + 思考强度**：走的就是 **OpenAI 兼容协议**——各家主流 API（OpenAI、通义 DashScope、DeepSeek、智谱、Kimi…）和**本地部署**的 Strata、llama.cpp、Ollama、LM Studio、vLLM 都能接手，只填 `Base URL` + `API Key` 即可。配置分「连接 + 模型」两层，一个连接下可以挂多个模型；对话框下方按连接分组切换，鼠标停在模型行上可在右侧切思考强度（参数名、可选值、默认档都可改，支持 `reasoning.effort` 这类点号嵌套）
 
 - **对话管理**：左上角对话名点开是对话列表，可新建（先起名字）、改名、删除；每条对话记住当时用的连接、模型和技能，切回去原样恢复
@@ -31,6 +33,10 @@
 - **技能（Skill）**：内置「画布助手」「纯聊天」，也可以从「+ → 安装技能」上传 `.zip` / `.md` 安装外部技能（兼容 Anthropic 技能包格式：`SKILL.md` + `references/`）。三种模式——叠加（追加指令、保留全部工具）、替换（覆盖行为层、可按白名单收窄工具）、纯聊天（不带工具）。敲 `/` 切换，输入框上方显示当前技能；技能正文按需读取，不常驻上下文
 
 - **对话体验**：消息悬停显示时间、可一键复制；回复里的代码块带语言标签与复制按钮；滚上去浮出「回到底部」，右侧轮次圆点定位；粘贴整段日志自动折成文件卡片；右下角实时显示上下文用量，点开能看系统提示词 / 工具 / 历史各占多少
+
+- **长文本不顶穿对话**：正文里的代码块、产物里的文本（反推 / 打标常出几千字）各自带一个折叠箭头——产物文本按渲染高度超过一屏自动收起，多段产物逐段独立折叠，正文代码块不自动收（正在读的内容不该被抽走）。折叠状态随消息落盘，刷新、换设备打开都保持上次的样子
+
+- **产物参数明细**：每张产物卡片上的「明细」列出这次实际提交了什么——提示词、种子、比例逐条列出，并标明这个值是模型指定、系统随机还是工作流默认。种子是每次重新抽的，想复现某一版就照这里抄回去
 
 - API Key 落盘前加密（`enc:v1:…`，主密钥在 `secret.key`），`canvas_settings.json` 里没有明文；前端拿到的是密文，二次保存原样回传、不会覆盖真实 key
 
@@ -286,7 +292,7 @@ ComfyUI-Infinite-Canvas/
 │           ├── read.py    #       读类执行：inspect / 看图 / 展示素材
 │           └── generate.py#       生成类执行：跑工作流 + 采样进度
 ├── routes/                # 接口层，handler 按域分文件
-│   └── agent/             #   AI 助手接口：sessions / snapshot / config / messages / chat / pending / tool_result / skills
+│   └── agent/             #   AI 助手接口：sessions / state / snapshot / config / messages / chat / pending / tool_result / skills
 ├── scripts/               # 开发用校验脚本（不随插件发布）
 ├── web/infinite_canvas.js # 前端扩展：页面右侧悬浮入口 + iframe 弹窗
 ├── docs/images/           # README 里的截图
@@ -332,7 +338,7 @@ ComfyUI-Infinite-Canvas/
 | GET/PUT         | `/infinite_canvas/api/canvases/{id}`           | 读取 / 保存画布      |
 | GET             | `/infinite_canvas/api/library/assets`          | 资产列表（分页 + 分类）  |
 | GET             | `/infinite_canvas/api/library/thumb`           | 素材缩略图（WebP 缓存） |
-| GET/POST/DELETE | `/infinite_canvas/api/library/prompts`         | 提示词库           |
+| GET/POST        | `/infinite_canvas/api/library/prompts`         | 提示词库（单条改 / 删走 `/{entry_id}`） |
 | POST            | `/infinite_canvas/api/execute`                 | 提交工作流执行        |
 | GET             | `/infinite_canvas/api/prompts/{id}`            | 查询执行结果         |
 | POST            | `/infinite_canvas/api/free`                    | 卸载模型并释放显存 / 内存（转发 ComfyUI 的 `/free`） |

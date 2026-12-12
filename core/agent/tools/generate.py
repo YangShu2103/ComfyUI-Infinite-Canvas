@@ -72,11 +72,14 @@ def _detail_of(fields, params, seed_keys, specified, ignored):
     specified 是「(节点id, 字段key)」的集合，由调用方在真正套用模型给的值时收集——
     不能拿模型传来的原始键去比：模型可能写的是中文 label 而不是 key。
     """
-    by_id = {f["nodeId"]: f for f in fields}
+    # 键必须是「节点 + 字段」：一个节点上通常有好几个可配字段（提示词 / 种子 /
+    # 步数…），只按 nodeId 索引会让最后一条盖掉前面所有，明细表里的参数名
+    # 就会张冠李戴（提示词那一行显示成「种子」）
+    by_field = {(f["nodeId"], f["key"]): f for f in fields}
     rows = []
     for node_id, values in (params or {}).items():
         for key, value in values.items():
-            field = by_id.get(node_id) or {}
+            field = by_field.get((node_id, key)) or {}
             label = field.get("label") or key
             if key in seed_keys:
                 source = "系统随机"

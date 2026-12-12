@@ -350,25 +350,28 @@ function hasCollapsibleText(res) {
 // 靠下面 watchEffect 在「宽度 / 内容 / 段数」变化时重算，算完顺手把值留在缓存里，
 // 模板里的 isTextOpen 直接读它——不依赖任何 mounted 时机。
 const natural = new WeakMap();
-const textEls = new Map(); // "产物定位键" -> <pre> 元素
-
-function elKey(res, index) {
-  // 产物没有稳定 id，用 label + workflow + 段号拼一个；同一张卡片里足够唯一
-  return `${res?.label || ""}|${res?.workflow || ""}|${index}`;
-}
+// 产物对象本身当键（外层 WeakMap），段号在里层 Map：
+// 不能用 label + workflow 拼字符串——同一条消息里跑两次「反推」时两个产物
+// 的这两个字段完全一样，key 会撞到一起，量到的是另一个块的高度
+const textEls = new WeakMap(); // res -> Map(段号 -> <pre>)
 
 function setTextEl(res, index, el) {
-  const key = elKey(res, index);
+  if (!res) return;
+  let slots = textEls.get(res);
   if (!el) {
-    textEls.delete(key);
+    if (slots) slots.delete(index);
     return;
   }
-  textEls.set(key, el);
+  if (!slots) {
+    slots = new Map();
+    textEls.set(res, slots);
+  }
+  slots.set(index, el);
 }
 
 /** 实测高度；拿不到元素或量不出时返回 null，调用方回落到字符数估算 */
 function measureText(res, index) {
-  const target = textEls.get(elKey(res, index));
+  const target = textEls.get(res)?.get(index);
   if (!target) return null;
   const wasCollapsed = target.classList.contains("is-collapsed");
   try {
