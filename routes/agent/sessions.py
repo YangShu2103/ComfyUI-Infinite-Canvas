@@ -141,7 +141,7 @@ _DETAIL_VALUE_MAX = 20000
 def _clean_detail(detail):
     """清洗生成明细：参数逐条校验，值只留 JSON 能表达的东西。
 
-    结构是 {params: [{node, key, label, type, value, source}], ignored: [...]}。
+    结构是 {params: [{node, key, label, type, value}], ignored: [...]}。
     任何一层不合法就整条丢掉，别让前端拿到半截数据渲染出错。
     """
     if not isinstance(detail, dict):
@@ -177,7 +177,6 @@ def _clean_detail(detail):
                 "label": str(row.get("label") or key)[:200],
                 "type": str(row.get("type") or "")[:40],
                 "value": value,
-                "source": str(row.get("source") or "")[:20],
             }
         )
     ignored = [str(item)[:120] for item in (detail.get("ignored") or [])[:30]]

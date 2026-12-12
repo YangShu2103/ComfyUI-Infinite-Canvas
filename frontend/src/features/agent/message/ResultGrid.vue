@@ -116,7 +116,6 @@
           <td>
             <code>{{ row.text }}</code>
           </td>
-          <td class="ap-gen-detail-src">{{ row.source }}</td>
         </tr>
       </table>
       <pre v-else class="ap-gen-detail-raw">{{ detailJson(res.detail) }}</pre>
@@ -497,7 +496,6 @@ function detailRows(detail) {
         key: row.key || "",
         label: row.label || row.key || "",
         text,
-        source: row.source || "",
       };
     });
 }
@@ -768,7 +766,9 @@ async function copyPromptOf(detail) {
 .ap-gen-detail-table th {
   width: 1%;
   padding: 2px 8px 2px 0;
-  text-align: left;
+  /* 右对齐：参数名贴着各自的值，长短不一（value / image_paths / 随机种子）
+     也不会像左对齐那样在中间留出一片参差的空白 */
+  text-align: right;
   font-weight: 500;
   color: var(--c-muted);
   white-space: nowrap;
@@ -781,23 +781,35 @@ async function copyPromptOf(detail) {
   word-break: break-word;
 }
 
+/* 值这一格限高：明细是拿来核对参数的，不是拿来通读的。
+   提示词动辄几千字，一张卡就能把整屏对话顶走——限高后内部可滚，
+   短值（种子 / 步数 / 比例）本来就装得下，不受影响。
+   必须用 block：表格单元格上的 max-height / overflow 不生效。
+   滚动条不显示（和全局一致），所以高度取 148 而不是整行数：
+   一行约 16px，148 会裁在第 10 行中间，露出半行才看得出下面还有 */
 .ap-gen-detail-table code {
+  display: block;
+  max-height: 148px;
+  overflow-y: auto;
+  /* 滚到边界别带动整个对话区跟着滚 */
+  overscroll-behavior: contain;
+  /* 每个值单独一个色块：长提示词和短值都能一眼看出边界，
+     不至于和左边的参数名糊成一片。上下 2px 保持紧凑，左右留 6px 别让文字贴边 */
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--c-text) 6%, transparent);
   color: var(--c-text);
   font-size: 10.5px;
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-.ap-gen-detail-src {
-  width: 1%;
-  padding-left: 8px !important;
-  white-space: nowrap;
-  color: var(--c-muted-2, var(--c-muted));
-}
-
+/* 表格渲染不出来时的兜底（整份 JSON）：和上面那一格用同一个高度，
+   两块内容在对话里的观感才一致 */
 .ap-gen-detail-raw {
   margin: 0;
-  max-height: 240px;
+  max-height: 140px;
   overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 10.5px;

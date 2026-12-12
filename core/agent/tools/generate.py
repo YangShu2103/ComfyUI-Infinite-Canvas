@@ -62,15 +62,11 @@ def _pick_prompt_field(fields):
 _PROGRESS_MIN_INTERVAL = 0.4
 
 
-def _detail_of(fields, params, seed_keys, specified, ignored):
-    """这次生成实际提交了什么：给「点开看明细」用的完整参数表。
+def _detail_of(fields, params, ignored):
+    """这次生成实际提交了什么：给「点开看明细」用的参数表。
 
     和工具轨迹不同——轨迹为了喂模型被截到 100 字，用户想核对参数时根本看不清。
-    这里按字段逐条记录最终值（已被 _fit_field_value 校准过、种子也已经落定），
-    并标出这个值是哪来的：模型指定 / 系统随机 / 工作流默认。
-
-    specified 是「(节点id, 字段key)」的集合，由调用方在真正套用模型给的值时收集——
-    不能拿模型传来的原始键去比：模型可能写的是中文 label 而不是 key。
+    这里按字段逐条记录最终值（已被 _fit_field_value 校准过、种子也已经落定）。
     """
     # 键必须是「节点 + 字段」：一个节点上通常有好几个可配字段（提示词 / 种子 /
     # 步数…），只按 nodeId 索引会让最后一条盖掉前面所有，明细表里的参数名
@@ -80,21 +76,13 @@ def _detail_of(fields, params, seed_keys, specified, ignored):
     for node_id, values in (params or {}).items():
         for key, value in values.items():
             field = by_field.get((node_id, key)) or {}
-            label = field.get("label") or key
-            if key in seed_keys:
-                source = "系统随机"
-            elif (node_id, key) in specified:
-                source = "模型指定"
-            else:
-                source = "工作流默认"
             rows.append(
                 {
                     "node": node_id,
                     "key": key,
-                    "label": label,
+                    "label": field.get("label") or key,
                     "type": field.get("type") or "",
                     "value": value,
-                    "source": source,
                 }
             )
     return {"params": rows, "ignored": list(ignored or [])}
@@ -323,16 +311,12 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
 
     fields = _clean_fields(_load_fields(name), workflow)
     params = {}
-    # (节点id, 字段key)：明细里标「模型指定」用。按套用后的真实字段收集，
-    # 模型写中文 label 也能对上
-    specified = set()
     prompt = str(args.get("prompt") or "").strip()
     if prompt:
         target = _pick_prompt_field(fields)
         if target is None:
             return False, {"error": f"工作流「{name}」没有可填提示词的文本字段"}
         params.setdefault(target["nodeId"], {})[target["key"]] = prompt
-        specified.add((target["nodeId"], target["key"]))
 
     origin = _comfy_base(request)
     # 提交前先拿 ComfyUI 的权威输入定义（类型 / 选项 / 范围）。
@@ -391,7 +375,6 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
                                 "label": field.get("label") or str(key),
                                 "type": field.get("type") or "",
                                 "value": value,
-                                "source": "模型指定",
                             }
                         ],
                         "ignored": [],
@@ -403,7 +386,6 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
                 fitted = json.dumps(fitted, ensure_ascii=False)
             params.setdefault(field["nodeId"], {})[field["key"]] = fitted
             explicit.add(field["key"])
-            specified.add((field["nodeId"], field["key"]))
             # 记下这次真正给了值的图片字段：warning 要按实际内容判断，
             # 只看 params 里有没有这个键会被「传了空字符串」骗过去
             if field.get("type") in ("image", "image_list") and fitted not in ("", [], None):
@@ -411,9 +393,8 @@ async def exec_generate(args, request, timeout_default=600, turn=None, on_progre
 
     # 随机种子：模型没显式指定就重新抽一个（模型显式传了 = 用户要固定种子，保持不动）
     rolled_seeds = _roll_random_seeds(fields, params, explicit)
-    rolled_keys = {f["key"] for f in fields if (f.get("label") or f.get("key")) in rolled_seeds}
-    # 实际提交的完整参数表：用户点开就能核对提示词 / 种子 / 比例到底传了什么
-    detail = _detail_of(fields, params, rolled_keys, specified, ignored)
+    # 实际提交的参数表：用户点开就能核对提示词 / 种子 / 比例到底传了什么
+    detail = _detail_of(fields, params, ignored)
 
     _apply_params(workflow, params)
     _apply_media_params(workflow, name)

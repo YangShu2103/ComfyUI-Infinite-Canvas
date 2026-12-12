@@ -244,17 +244,15 @@ class AgentToolTests(unittest.TestCase):
         detail = agent_tool_generate._detail_of(
             fields,
             {"6": {"text": "一只橘猫", "seed": 42}},
-            {"seed"},
-            {("6", "text")},
             [],
         )
         rows = {row["key"]: row for row in detail["params"]}
         self.assertEqual(rows["text"]["label"], "提示词")
         self.assertEqual(rows["text"]["type"], "text")
-        self.assertEqual(rows["text"]["source"], "模型指定")
         self.assertEqual(rows["seed"]["label"], "种子")
         self.assertEqual(rows["seed"]["type"], "random")
-        self.assertEqual(rows["seed"]["source"], "系统随机")
+        # 明细只留参数本身，不再标注「模型指定 / 系统随机」——那个标注对核对参数没帮助
+        self.assertNotIn("source", rows["text"])
 
     def test_parallel_read_only_exposes_inspect(self):
         self.assertTrue(agent_tools.is_parallel_read_tool("inspect"))
