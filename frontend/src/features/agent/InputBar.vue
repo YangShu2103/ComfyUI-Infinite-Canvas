@@ -6,6 +6,96 @@
     @dragleave.prevent="onInputDragLeave"
     @drop.prevent="onDrop"
   >
+    <Transition name="ap-skill-drop">
+        <div v-if="activeSkills.length" class="ap-skill-bar">
+          <span
+            v-for="id in activeSkills"
+            :key="id"
+            class="ap-skill-chip"
+            :title="skillById(id) ? skillById(id).description : ''"
+          >
+            <svg class="ap-skill-ico" viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+              <path
+                d="M13 4.2 19.8 11l-2.4 2.4L10.6 6.6zM12.4 9.6l2 2L6 20l-2-2z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span class="ap-skill-name">{{ skillById(id) ? skillById(id).name : id }}</span>
+            <button
+              class="ap-skill-x"
+              type="button"
+              :title="`移除「${skillById(id) ? skillById(id).name : id}」`"
+              aria-label="移除技能"
+              @click="toggleActiveSkill(id)"
+            >
+              <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+              </svg>
+            </button>
+          </span>
+        </div>
+      </Transition>
+    <Transition name="ap-pop">
+        <div
+          v-if="skillMenuOpen"
+          ref="skillMenuEl"
+          class="ap-skill-menu"
+          :class="{ 'is-flush': activeSkills.length }"
+          @click.stop
+        >
+          <div class="ap-skill-menu-head">
+            <span>选择技能 · 已安装 {{ installedCount }} 个</span>
+            <em>↑↓ 选择 · 回车展开 / 收起 · 可多选</em>
+          </div>
+          <!-- 列表自己滚，头部不跟着走 -->
+          <div ref="skillListEl" class="ap-skill-list">
+            <div
+              v-for="(s, i) in skills"
+              :key="s.id"
+              class="ap-skill-item"
+              :class="{
+                'is-active': i === skillIndex,
+                'is-picked': isActive(s.id),
+              }"
+              role="button"
+              tabindex="0"
+              @click="onPickSkill(s)"
+              @keydown.enter.prevent="onPickSkill(s)"
+              @mouseenter="skillIndex = i"
+            >
+              <span class="ap-skill-item-top">
+                <b>{{ s.name }}</b>
+                <!-- 勾上 = 这一轮把它的正文整段塞进 system -->
+                <i v-if="isActive(s.id)" class="is-on">已展开</i>
+                <button
+                  class="ap-skill-edit"
+                  type="button"
+                  title="查看 / 编辑这个技能"
+                  aria-label="编辑技能"
+                  @click.stop="openSkillDetail(s.id)"
+                >
+                  <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
+                    <path
+                      d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3zM15 6l3 3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+              </span>
+              <span class="ap-skill-item-desc" :title="s.description || ''">{{ s.description || "（没有说明）" }}</span>
+            </div>
+            <div v-if="!skills.length" class="ap-skill-menu-empty">还没有技能，点左下角「+」安装</div>
+          </div>
+        </div>
+      </Transition>
     <div v-if="pendingFiles.length" class="ap-pending">
       <div
         v-for="(att, i) in pendingFiles"
@@ -100,99 +190,12 @@
            这一行只用来交代「这条对话带着哪些知识」，不该再塞操作。
            绝对定位浮在输入框上沿、不占文档流：勾选技能时消息区高度一点都不变。
            出现从下往上滑、消失往下沉进输入框（textarea 在 DOM 里更靠后，会把它盖住） -->
-      <Transition name="ap-skill-drop">
-        <div v-if="activeSkills.length" class="ap-skill-bar">
-          <span
-            v-for="id in activeSkills"
-            :key="id"
-            class="ap-skill-chip"
-            :title="skillById(id) ? skillById(id).description : ''"
-          >
-            <svg class="ap-skill-ico" viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
-              <path
-                d="M13 4.2 19.8 11l-2.4 2.4L10.6 6.6zM12.4 9.6l2 2L6 20l-2-2z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linejoin="round"
-                stroke-linecap="round"
-              />
-            </svg>
-            <span class="ap-skill-name">{{ skillById(id) ? skillById(id).name : id }}</span>
-            <button
-              class="ap-skill-x"
-              type="button"
-              :title="`移除「${skillById(id) ? skillById(id).name : id}」`"
-              aria-label="移除技能"
-              @click="toggleActiveSkill(id)"
-            >
-              <svg viewBox="0 0 24 24" width="9" height="9" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
-              </svg>
-            </button>
-          </span>
-        </div>
-      </Transition>
+      
       <!-- 输入框里敲 / 弹出来的技能面板：↑↓ 选、回车展开 / 收起，可多选。
            和技能条一样挂在 .ap-field 里、浮在输入框正上方；技能条出来时面板整体
            上移一条技能条的高度，和输入框之间始终留 8px，不会一边贴死一边留白 -->
-      <Transition name="ap-pop">
-        <div
-          v-if="skillMenuOpen"
-          ref="skillMenuEl"
-          class="ap-skill-menu"
-          :class="{ 'is-flush': activeSkills.length }"
-          @click.stop
-        >
-          <div class="ap-skill-menu-head">
-            <span>选择技能 · 已安装 {{ installedCount }} 个</span>
-            <em>↑↓ 选择 · 回车展开 / 收起 · 可多选</em>
-          </div>
-          <!-- 列表自己滚，头部不跟着走 -->
-          <div ref="skillListEl" class="ap-skill-list">
-            <div
-              v-for="(s, i) in skills"
-              :key="s.id"
-              class="ap-skill-item"
-              :class="{
-                'is-active': i === skillIndex,
-                'is-picked': isActive(s.id),
-              }"
-              role="button"
-              tabindex="0"
-              @click="onPickSkill(s)"
-              @keydown.enter.prevent="onPickSkill(s)"
-              @mouseenter="skillIndex = i"
-            >
-              <span class="ap-skill-item-top">
-                <b>{{ s.name }}</b>
-                <!-- 勾上 = 这一轮把它的正文整段塞进 system -->
-                <i v-if="isActive(s.id)" class="is-on">已展开</i>
-                <button
-                  class="ap-skill-edit"
-                  type="button"
-                  title="查看 / 编辑这个技能"
-                  aria-label="编辑技能"
-                  @click.stop="openSkillDetail(s.id)"
-                >
-                  <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true">
-                    <path
-                      d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3zM15 6l3 3"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </button>
-              </span>
-              <span class="ap-skill-item-desc" :title="s.description || ''">{{ s.description || "（没有说明）" }}</span>
-            </div>
-            <div v-if="!skills.length" class="ap-skill-menu-empty">还没有技能，点左下角「+」安装</div>
-          </div>
-        </div>
-      </Transition>
+      
+    </div>
       <textarea
         ref="draftEl"
         v-model="draft"
@@ -438,7 +441,6 @@
           </button>
         </div>
       </div>
-    </div>
   </footer>
 
   <!-- 安装技能 / 技能详情：两个独立浮窗，各管各的状态，这边只留触发入口 -->
@@ -1138,25 +1140,39 @@ defineExpose({ closePopovers });
 
 <style scoped>
 .ap-input {
+  /* 悬浮卡片：比面板内缩一圈，和面板边缘拉开距离，
+     面板是通栏容器，输入区自己是个浮起来的卡片 */
   position: relative;
+  /* 独立层叠上下文：技能条 z-index:-1 钻到卡片底板后面而不是整块面板后面 */
+  isolation: isolate;
   display: flex;
+  /* 技能条滑入滑出时从卡片后面钻出来，卡片得有实底挡住那半程。
+     glass 家族 surface-3 只有 9% 白挡不住，glass.css 里叠 --c-panel；
+     非 glass 主题 surface-3 本身不透明，这里不用管 */
+  background: var(--c-surface-3);
   flex-direction: column;
-  gap: 8px;
+  /* 附件区 / 输入框 / 底栏是同一个容器里的三段，中间不缝 */
+  gap: 0;
+  margin: 0 12px 12px;
   padding: 10px;
   /* 技能条高度：chip 23px + 上下内边距 5px×2。
      附件行要按它让位，所以写成变量和技能条共用一份 */
   --ap-skill-bar-h: 33px;
-  /* 圆角和高亮虚线常驻（常态透明），只淡入淡出颜色：
-     否则高亮撤掉的瞬间圆角跟着回到 0，底色还在渐隐，会闪一下直角 */
-  border-radius: 12px;
-  background: transparent;
+  /* 一体化输入框：外框底色 + 边框 + 圆角，三段共享同一块底板 */
+  border: 1px solid var(--c-line-strong);
+  border-radius: 14px;
+  background: var(--c-surface-3);
+  /* 悬浮感：往上投的阴影把卡片从面板上托起来 */
+  box-shadow:
+    0 -3px 12px -4px var(--c-shadow),
+    0 10px 24px -12px var(--c-shadow);
   transition: background-color 0.15s ease;
 }
 
 /* 拖文件 / 素材悬停在输入区上时高亮：底色 + 虚线描边，两种拖拽（HTML5 与修饰键手势）都走这里。
    虚线用伪元素画，outline 的圆角在各浏览器上不一致 */
 .ap-input.is-drop {
-  background: var(--c-accent-weak);
+  background: var(--c-accent-weak), var(--c-surface-3);
 }
 
 .ap-input::after {
@@ -1176,20 +1192,14 @@ defineExpose({ closePopovers });
 /* 待发送附件：压在输入框顶部的内边距里，看上去是「输入框里装着素材」。
    一行放不下就横着滚（和技能条一个套路），不往下叠、不把输入框撑高 */
 .ap-pending {
-  position: absolute;
-  /* 输入框外侧 10px 内边距之外，还要让开 1px 边框 + 8px 内缩 */
-  /* 输入框外壳的 10px 内边距 + 1px 边框 + 11px 内缩，
-     和输入框文字的左内边距对齐 */
-  top: 22px;
-  left: 22px;
-  right: 22px;
-  /* 盖在 textarea（z-index 2）和底部工具栏（3）上面 */
-  z-index: 4;
+  /* 输入框内的固定区域（不叠在 textarea 上）：独立成行，
+     和下面的输入区拉开间距 */
   display: flex;
   gap: 6px;
   overflow-x: auto;
   overflow-y: hidden;
   padding-bottom: 2px;
+  margin-bottom: 8px;
   scrollbar-width: none;
 }
 
@@ -1197,11 +1207,8 @@ defineExpose({ closePopovers });
   display: none;
 }
 
-/* 附件行占的高度：11px 内缩 + 52px 卡片 + 6px 间距。
-   textarea 从这儿往下开始排版，文字才不会钻到卡片底下 */
-.ap-input:has(.ap-pending) .ap-textarea {
-  padding-top: 69px;
-}
+/* 附件区现在是输入框里独立的一块（在 textarea 上方），
+   不再叠在 textarea 上，textarea 不需要为它预留顶部内边距 */
 
 .ap-pending-item {
   position: relative;
@@ -1419,42 +1426,30 @@ defineExpose({ closePopovers });
 
 /* 输入框外壳：左下角加文件，右下角用量 / 模型 / 发送 */
 .ap-field {
-  --ap-bar-h: 44px; /* 底栏高度：按钮 28px + 上下内边距 8px×2 */
   position: relative;
 }
 
 .ap-textarea {
   display: block; /* 去掉行内元素底部那几像素基线间隙，底栏才能和边框对齐 */
-  /* 压住技能条：技能条绝对定位在输入框上沿、往下沉那半程要缩到输入框背后。
-     它是不透明底色的，抬到技能条上面才能把沉下去的那截挡住 */
   position: relative;
-  z-index: 2;
   width: 100%;
   resize: none;
-  /* 下内边距留出整条底栏：滚到底时最后一行停在底栏上方，不会钻到按钮底下 */
-  padding: 9px 11px var(--ap-bar-h);
-  border: 1px solid var(--c-line-strong);
-  border-radius: 12px;
-  background: var(--c-surface-3);
+  /* 一体化容器里不再单独画边框/底色/圆角，内边距由容器统一给 */
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--c-text);
   font-family: inherit;
   font-size: 13px;
   line-height: 1.6;
   outline: none;
-  /* 外阴影：技能行贴在它上面时，靠这层阴影把输入框「抬」到色块前面。
-     上面那层必须往上投（负 y）——只往下投的话，正好被贴着它的技能行盖住，
-     接缝处还是一条平线，看不出前后。下面那层负责把输入框从面板上托起来 */
-  box-shadow:
-    0 -3px 12px -4px var(--c-shadow),
-    0 10px 24px -12px var(--c-shadow);
-  transition: border-color 0.15s;
 }
 
 .ap-textarea::placeholder {
   color: var(--c-muted);
 }
 
-.ap-textarea:focus {
+.ap-input:focus-within {
   border-color: var(--c-accent);
 }
 
@@ -1464,30 +1459,13 @@ defineExpose({ closePopovers });
    渐变则让经过的文字自然淡出。和节点上提示词框（.panel-footer）同一套做法。
    pointer-events: none 让渐变区不挡文字的选择与滚动，只有按钮接收事件 */
 .ap-field-bar {
-  position: absolute;
-  left: 1px;
-  right: 1px;
-  bottom: 1px;
-  /* 底栏是叠在 textarea 上的，textarea 抬到 z-index 2 之后这里得再高一层，
-     否则按钮会被输入框的底色盖住 */
-  z-index: 3;
+  /* 输入框内的固定底栏区域（不叠在 textarea 上）：独立成行。
+     左右内边距由外层容器统一给，这里只留上内边距和输入框拉开距离 */
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 8px;
-  border-radius: 0 0 11px 11px;
-  background: linear-gradient(
-    to top,
-    var(--c-surface-3) 0%,
-    var(--c-surface-3) 54%,
-    transparent 100%
-  );
-  pointer-events: none;
-}
-
-.ap-field-bar > * {
-  pointer-events: auto;
+  padding-top: 8px;
 }
 
 .ap-field-right {
@@ -1930,9 +1908,12 @@ defineExpose({ closePopovers });
    不画边框：有边框就又变成第二个输入框了 */
 .ap-skill-bar {
   position: absolute;
+  /* 挂在整个悬浮卡片（.ap-input）上沿，留一点间距不贴死 */
   left: 12px;
   right: 12px;
-  bottom: 100%;
+  bottom: calc(100% + 4px);
+  /* 滑入滑出时从输入框卡片后面钻出来：卡片有独立层叠上下文 + 实底挡住 */
+  z-index: -1;
   display: flex;
   /* 强制一行、横着滚：条子高度一旦随技能数量变，它往上探进消息区的高度也跟着变。
      固定成变量里那个高度，附件行让位时才能算准 */
@@ -2023,6 +2004,7 @@ defineExpose({ closePopovers });
    挂在外壳（.ap-field）上而不是技能行上：技能行没勾技能时不存在，面板不能依赖它 */
 .ap-skill-menu {
   position: absolute;
+  /* 挂在整个悬浮卡片（.ap-input）上沿 */
   left: 0;
   right: 0;
   bottom: calc(100% + 8px);

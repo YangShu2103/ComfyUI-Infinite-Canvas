@@ -119,6 +119,8 @@ html:is([data-theme="glass"], [data-theme="sunsetglass"], [data-theme="obsidian"
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
 }
 
+
+
 /* 全站二次确认气泡（ConfirmHost 的 .cf-box）的磨砂：
    模糊必须挂在 .cf-glass 上而不是 .cf-box 上——.cf-box 的祖先 .cf-layer
    做 opacity 入场动画，Chrome 在祖先透明度过渡期间会推迟后代
@@ -130,6 +132,15 @@ html:is([data-theme="glass"], [data-theme="sunsetglass"], [data-theme="obsidian"
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* agent 悬浮输入卡片：surface-3 在玻璃主题里只有 9% 白，太透。
+   叠一层同色把不透明度抬到够用，底色仍跟着 --c-surface-3 走，
+   换主题时颜色不会跑偏（和之前附件行的处理同一套路） */
+html:is([data-theme="glass"], [data-theme="sunsetglass"], [data-theme="obsidian"], [data-theme="auroraglass"], [data-theme="iosglass"], [data-theme="iosglassdark"]) .ap-input {
+  background:
+    linear-gradient(var(--c-surface-3), var(--c-surface-3)),
+    var(--c-surface-3);
 }
 
 /* 圆钮的 hover 填充色选择器比上面的深色兜底低，会被盖掉，单独还原 */
