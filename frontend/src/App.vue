@@ -1186,18 +1186,31 @@ async function onDrop(event) {
     return;
   }
 
-  // 从节点媒体条拖出来的素材：落在画布空白处新建一个节点；
-  // 落在节点/面板上不处理（面板内部那一下是排序）
+  // 从节点媒体条拖出来的素材：落在画布空白处新建一个节点；落在**别的节点**上
+  // 追加成它的素材（和资产库拖出来一致）；落回源节点自己是面板内部排序，不处理
   const asset = event.dataTransfer?.getData(ASSET_DRAG_TYPE);
   if (asset) {
-    if (event.target instanceof Element && event.target.closest(".vue-flow__node")) return;
+    let sourceId = "";
     try {
-      const { nodeId, index } = JSON.parse(asset);
-      spawnMediaNodeAt(nodeId, index, event.clientX, event.clientY);
+      sourceId = JSON.parse(asset).nodeId || "";
     } catch {
-      // 数据不合法就忽略这次拖放
+      sourceId = "";
     }
-    return;
+    const onNodeEl = event.target instanceof Element ? event.target.closest(".vue-flow__node") : null;
+    const targetId = onNodeEl?.dataset.id || "";
+    // 落回源节点自己：面板内部那一下是排序，不追加
+    if (targetId && targetId === sourceId) return;
+    // 落在空白处：新建一个节点
+    if (!targetId) {
+      try {
+        const { nodeId, index } = JSON.parse(asset);
+        spawnMediaNodeAt(nodeId, index, event.clientX, event.clientY);
+      } catch {
+        // 数据不合法就忽略这次拖放
+      }
+      return;
+    }
+    // 落在别的节点上：不 return，继续往下走 FILE_ASSET_DRAG_TYPE 分支把素材追加进去
   }
 
   // 从资产库拖出来的文件：支持一次带多张（Ctrl/⌘ 多选），拖到节点上追加素材，落在空白处新建节点
